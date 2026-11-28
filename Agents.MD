@@ -16,4 +16,6 @@ Write `@(verse.Text)`.
 Write `@(verse.VerseNumber)`.
 Do not write the value without `@()`.
 Do not write `@verse.Text`.
-Leave `@if`, `@foreach`, `@code`, and the other Razor directives as they are.
+Leave `@if`, `@foreach`, and the other Razor directives as they are.
+Do not write an `@code` block.
+Put the component class in a `.razor.cs` file beside the `.razor` file.

@@ -1,0 +1,419 @@
+@page "/analyze"
+@inject LabelingDatabase Db
+@inject DatabaseCatalog Databases
+@inject TagCatalog Catalog
+@inject TopicCatalog Topics
+@inject IJSRuntime Js
+
+<PageTitle>Analyze</PageTitle>
+
+<header class="page-head">
+    <h1>Analyze</h1>
+</header>
+
+@if (!databaseReady || !Databases.IsOpen)
+{
+    <DatabaseAvailability Ready="@(databaseReady)" />
+}
+else
+{
+    <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" id="analyze-query-helper"
+               checked="@(queryHelper)"
+               @onchange="@(OnQueryHelperChanged)" />
+        <label class="form-check-label" for="analyze-query-helper">Query Helper</label>
+    </div>
+    <p class="text-secondary">@(HelperHint())</p>
+
+    @if (queryHelper)
+    {
+        @if (filterError is not null)
+        {
+            <div class="alert alert-danger" role="alert">@(filterError)</div>
+        }
+        else if (!filtersReady)
+        {
+            <p class="text-secondary mb-4">
+                <i class="fa-solid fa-spinner fa-spin me-2"></i>Loading filters...
+            </p>
+        }
+        else
+        {
+            <TagFilterPanel Selection="@(selection)"
+                            Catalog="@(Catalog)"
+                            Topics="@(Topics)"
+                            Changed="@(OnFilterChanged)"
+                            Cleared="@(OnCleared)"
+                            ShowKeyword="@(false)"
+                            IncludeAmbiguous="@(true)"
+                            ShowCountNote="@(false)"
+                            TopicSlider="@(true)" />
+        }
+    }
+
+    <div class="row g-4 mb-4">
+        <div class="col-lg-7">
+            <label class="form-label" for="analyze-sql">VerseId query</label>
+            <textarea id="analyze-sql" class="form-control font-monospace mb-3" rows="16" spellcheck="false"
+                      @bind="@(Sql)" @bind:event="oninput"></textarea>
+            <button type="button" class="btn btn-primary" disabled="@(running)" @onclick="@(Run)">@(running ? "Running..." : "Run")</button>
+            @if (runError is not null)
+            {
+                <div class="alert alert-danger mt-3 mb-0" role="alert">@(runError)</div>
+            }
+        </div>
+        <div class="col-lg-5">
+            <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
+                <h2>Schema</h2>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(CopyNote)">Copy</button>
+            </div>
+            <pre class="analyze-note border rounded p-3">@(VerseIdSql.Note)</pre>
+            @if (copyMessage is not null)
+            {
+                <p class="text-secondary mt-2 mb-0">@(copyMessage)</p>
+            }
+        </div>
+    </div>
+
+    @if (runs.Count > 0)
+    {
+        <div class="mb-3">
+            <label class="form-label" for="analyze-query">Query</label>
+            <select id="analyze-query" class="form-select" style="width: auto" @onchange="@(OnQueryChosen)">
+                @foreach (var run in runs)
+                {
+                    if (selected?.Number == run.Number)
+                    {
+                        <option value="@(QueryNumber(run.Number))" selected>@(run.Label)</option>
+                    }
+                    else
+                    {
+                        <option value="@(QueryNumber(run.Number))">@(run.Label)</option>
+                    }
+                }
+            </select>
+        </div>
+
+        <ul class="nav nav-tabs mb-3" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button type="button" class="@(resultTab == AnalyzeTab.Chart ? "nav-link active" : "nav-link")" id="analyze-tab-chart" role="tab" aria-controls="analyze-panel-chart" aria-selected="@(resultTab == AnalyzeTab.Chart)" @onclick="@(ShowChartTab)">Query chart</button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="@(resultTab == AnalyzeTab.Result ? "nav-link active" : "nav-link")" id="analyze-tab-result" role="tab" aria-controls="analyze-panel-result" aria-selected="@(resultTab == AnalyzeTab.Result)" @onclick="@(ShowResultTab)">Query result</button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="@(resultTab == AnalyzeTab.Output ? "nav-link active" : "nav-link")" id="analyze-tab-output" role="tab" aria-controls="analyze-panel-output" aria-selected="@(resultTab == AnalyzeTab.Output)" @onclick="@(ShowOutputTab)">Structured Output</button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="@(resultTab == AnalyzeTab.Builder ? "nav-link active" : "nav-link")" id="analyze-tab-builder" role="tab" aria-controls="analyze-panel-builder" aria-selected="@(resultTab == AnalyzeTab.Builder)" @onclick="@(ShowBuilderTab)">Chart Builder</button>
+            </li>
+        </ul>
+
+        @if (resultTab == AnalyzeTab.Chart)
+        {
+            <div id="analyze-panel-chart" role="tabpanel" aria-labelledby="analyze-tab-chart">
+                @if (chartError is not null)
+                {
+                    <div class="alert alert-danger" role="alert">@(chartError)</div>
+                }
+                @foreach (var run in runs)
+                {
+                    var number = run.Number;
+                    <div @key="@(number)" class="@(selected?.Number == number ? "analyze-selected mb-3" : "mb-3")" style="@($"--analyze-color: {run.Color}")">
+                        <div class="d-flex flex-wrap align-items-baseline gap-2 mb-1">
+                            <span class="analyze-swatch" style="@($"background: {run.Color}")"></span>
+                            <span>@(run.Label)</span>
+                            <span>@(RunSummary(run))</span>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" aria-label="@($"Remove {run.Label}")" @onclick="@(() => RemoveNumber(number))">Remove</button>
+                        </div>
+                        <details>
+                            <summary>SQL</summary>
+                            <pre class="analyze-note mt-2">@(run.Sql)</pre>
+                        </details>
+                    </div>
+                }
+
+                @if (selected is not null)
+                {
+                    <h2>Scope</h2>
+                    <p class="measure">@(ScopeMeasure())</p>
+                    <div class="analyze-chart mb-4">
+                        <canvas id="analyze-scope" aria-label="@(ScopeAria())"></canvas>
+                    </div>
+
+                    <h2>By book</h2>
+                    @if (BookBars().Count == 0)
+                    {
+                        <p class="text-secondary mb-0">No book has a match.</p>
+                    }
+                    else
+                    {
+                        <p class="measure">@(BookMeasure())</p>
+                        <div class="analyze-chart-scroll mb-2">
+                            <div class="analyze-chart" style="@($"width: {BookChartWidth()}")">
+                                <canvas id="analyze-books" aria-label="Percent of each book"></canvas>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+        }
+        else if (resultTab == AnalyzeTab.Result)
+        {
+            <div id="analyze-panel-result" role="tabpanel" aria-labelledby="analyze-tab-result">
+                @if (selected is not null)
+                {
+                    <div class="d-flex flex-wrap align-items-baseline gap-2 mb-3">
+                        <span class="analyze-swatch" style="@($"background: {selected.Color}")"></span>
+                        <h2>@(selected.Label)</h2>
+                        <span>@(RunSummary(selected))</span>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" aria-label="@($"Remove {selected.Label}")" @onclick="@(RemoveSelected)">Remove</button>
+                    </div>
+                    @if (listError is not null)
+                    {
+                        <div class="alert alert-danger" role="alert">@(listError)</div>
+                    }
+                    @if (listLoading)
+                    {
+                        <p class="status-line" role="status">
+                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading verses...
+                        </p>
+                    }
+                    else if (verses is null || verses.Count == 0)
+                    {
+                        <p class="status-line">No verses match.</p>
+                    }
+                    else
+                    {
+                        @if (bookIds.Count > 0)
+                        {
+                            <div class="page-actions">
+                                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(ExpandAll)">Expand all</button>
+                                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(CollapseAll)">Collapse all</button>
+                            </div>
+                        }
+                        <Virtualize Items="@(rows)" Context="row" ItemSize="@(64)" OverscanCount="@(12)">
+                            @if (row.Kind == AnalyzeListKind.Book)
+                            {
+                                <div @key="@(row.Key)" class="index-row index-book">
+                                    <h2 class="index-name">
+                                        <a href="@($"books/{row.BookCode}")">@(row.BookName)</a>
+                                    </h2>
+                                    <span class="index-tallies">
+                                        <span class="tally tally-verses">@(row.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)) verses</span>
+                                    </span>
+                                    <span class="index-action">
+                                        <ExpandLink Open="@(row.Open)" OnToggle="@(BookToggle(row.BookId))" />
+                                    </span>
+                                </div>
+                            }
+                            else if (row.Kind == AnalyzeListKind.Chapter)
+                            {
+                                <div @key="@(row.Key)" class="index-row" style="--depth: 1">
+                                    <a class="index-name" href="@($"books/{row.BookCode}?chapter={row.Chapter}")">Chapter @(row.Chapter)</a>
+                                    <span class="index-tallies">
+                                        <span class="tally tally-verses">@(row.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)) verses</span>
+                                    </span>
+                                    <span class="index-action">
+                                        <ExpandLink Open="@(row.Open)" OnToggle="@(ChapterToggle(row.ChapterKey))" />
+                                    </span>
+                                </div>
+                            }
+                            else if (row.Verse is TaggedVerseRow verse)
+                            {
+                                <div @key="@(row.Key)">
+                                    <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" Topics="@(verse.Topics)" TagLink="@(TagHref)" GroupParents="@(true)" Index="@(Catalog.Loaded ? Catalog.Index : null)" TagsById="@(Catalog.Loaded ? Catalog.TagsById : null)" />
+                                </div>
+                            }
+                        </Virtualize>
+                    }
+                }
+            </div>
+        }
+        else if (resultTab == AnalyzeTab.Output)
+        {
+            <div id="analyze-panel-output" role="tabpanel" aria-labelledby="analyze-tab-output">
+                @if (summaryError is not null)
+                {
+                    <div class="alert alert-danger" role="alert">@(summaryError)</div>
+                }
+                @if (summaryLoading)
+                {
+                    <p class="status-line" role="status">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading output...
+                    </p>
+                }
+                else if (summaryView is not null && summaryJson is not null)
+                {
+                    <div class="mb-3">
+                        <label class="form-label" for="analyze-output-format">Format</label>
+                        <select id="analyze-output-format" class="form-select" style="width: auto" @onchange="@(OnOutputFormat)">
+                            @if (outputFormat == AnalyzeOutputFormat.Json)
+                            {
+                                <option value="json" selected>JSON</option>
+                            }
+                            else
+                            {
+                                <option value="json">JSON</option>
+                            }
+                            @if (outputFormat == AnalyzeOutputFormat.Excel)
+                            {
+                                <option value="excel" selected>Excel</option>
+                            }
+                            else
+                            {
+                                <option value="excel">Excel</option>
+                            }
+                            @if (outputFormat == AnalyzeOutputFormat.Vega)
+                            {
+                                <option value="vega" selected>Vega-Lite</option>
+                            }
+                            else
+                            {
+                                <option value="vega">Vega-Lite</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-lg-8 analyze-output-payload">
+                            <div class="d-flex justify-content-end mb-2">
+                                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(CopyOutput)">Copy</button>
+                            </div>
+                            <pre class="analyze-note font-monospace border rounded p-3">@(ShownPayload())</pre>
+                            @if (outputCopyMessage is not null)
+                            {
+                                <p class="text-secondary mt-2 mb-0">@(outputCopyMessage)</p>
+                            }
+                        </div>
+                        <div class="col-lg-4">
+                            @if (outputFormat == AnalyzeOutputFormat.Vega)
+                            {
+                                <p class="mb-0">Open the <a href="https://vega.github.io/editor/" target="_blank" rel="noopener">Vega-Lite editor</a>, replace the example spec with this text, and run it. The chart shows each book's share of the result. percentOfBook is also in the data if you want to switch the y field.</p>
+                            }
+                            else
+                            {
+                                <p class="mb-0">@(OutputInstruction())</p>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else if (resultTab == AnalyzeTab.Builder)
+        {
+            <div id="analyze-panel-builder" role="tabpanel" aria-labelledby="analyze-tab-builder">
+                @if (summaryError is not null)
+                {
+                    <div class="alert alert-danger" role="alert">@(summaryError)</div>
+                }
+                @if (summaryLoading)
+                {
+                    <p class="status-line" role="status">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading output...
+                    </p>
+                }
+                else if (summaryView is not null)
+                {
+                    <div class="row g-3 mb-3">
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="analyze-vega-mark">Mark</label>
+                            <select id="analyze-vega-mark" class="form-select" @onchange="@(OnVegaMark)">
+                                @if (vegaMark == "arc")
+                                {
+                                    <option value="bar">Bar</option>
+                                    <option value="arc" selected>Arc</option>
+                                }
+                                else
+                                {
+                                    <option value="bar" selected>Bar</option>
+                                    <option value="arc">Arc</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="analyze-vega-x">X</label>
+                            <select id="analyze-vega-x" class="form-select" @onchange="@(OnVegaX)">
+                                @if (vegaX == "scope")
+                                {
+                                    <option value="book">Book name</option>
+                                    <option value="scope" selected>Scope</option>
+                                }
+                                else
+                                {
+                                    <option value="book" selected>Book name</option>
+                                    <option value="scope">Scope</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="analyze-vega-y">Y</label>
+                            <select id="analyze-vega-y" class="form-select" @onchange="@(OnVegaY)">
+                                @if (vegaY == "percentOfBook")
+                                {
+                                    <option value="percentOfBook" selected>Percent of book</option>
+                                }
+                                else
+                                {
+                                    <option value="percentOfBook">Percent of book</option>
+                                }
+                                @if (vegaY == "percentOfMatches")
+                                {
+                                    <option value="percentOfMatches" selected>Share of result</option>
+                                }
+                                else
+                                {
+                                    <option value="percentOfMatches">Share of result</option>
+                                }
+                                @if (vegaY == "matched")
+                                {
+                                    <option value="matched" selected>Matched count</option>
+                                }
+                                else
+                                {
+                                    <option value="matched">Matched count</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-sm-6 col-lg-3 d-flex align-items-end">
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" id="analyze-vega-color"
+                                       checked="@(vegaColor)"
+                                       @onchange="@(OnVegaColorChanged)" />
+                                <label class="form-check-label" for="analyze-vega-color">Color by testament</label>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="measure">Bar puts the X choice on the axis and the Y choice on the length. Arc uses the Y choice as the angle. Changing the helper rewrites the spec until you edit the text. Reset from helper replaces your edits.</p>
+                    <label class="form-label" for="analyze-vega">Vega-Lite</label>
+                    <textarea id="analyze-vega" class="form-control font-monospace mb-3" rows="16" spellcheck="false"
+                              @bind="@(VegaSpecText)" @bind:event="oninput" @bind:after="@(OnVegaEdited)"></textarea>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-primary" @onclick="@(RenderVega)">Render</button>
+                        <button type="button" class="btn btn-outline-secondary" @onclick="@(ResetVegaFromHelper)">Reset from helper</button>
+                        <button type="button" class="btn btn-outline-secondary" @onclick="@(CopyVegaPrompt)">Ask AI</button>
+                    </div>
+                    @if (builderCopyMessage is not null)
+                    {
+                        <p class="text-secondary mt-2 mb-0">@(builderCopyMessage)</p>
+                    }
+                    @if (vegaError is not null)
+                    {
+                        <div class="alert alert-danger mt-3 mb-0" role="alert">@(vegaError)</div>
+                    }
+                    <div class="mt-3">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(!CanCopyChart)" @onclick="@(CopyChart)">Copy chart</button>
+                        @if (chartCopyError is not null)
+                        {
+                            <div class="alert alert-danger mt-3 mb-0" role="alert">@(chartCopyError)</div>
+                        }
+                        else if (chartCopyMessage is not null)
+                        {
+                            <p class="text-secondary mt-2 mb-0">@(chartCopyMessage)</p>
+                        }
+                    </div>
+                    <div id="analyze-vega-view" class="analyze-vega"></div>
+                }
+            </div>
+        }
+    }
+}

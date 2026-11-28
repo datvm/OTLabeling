@@ -1,0 +1,14 @@
+@if (!Ready)
+{
+    <p class="status-line" role="status">
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Checking the database...
+    </p>
+}
+else
+{
+    <div class="alert alert-secondary" role="alert">
+        No database is stored in this browser.
+        <a href="">Open the Database tab</a>
+        to download one.
+    </div>
+}

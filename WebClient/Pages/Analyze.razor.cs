@@ -1,0 +1,1999 @@
+﻿using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
+using WebClient.Data;
+
+namespace WebClient.Pages;
+
+public partial class Analyze : IAsyncDisposable
+{
+    const string VegaLiteSchema = "https://vega.github.io/schema/vega-lite/v6.json";
+    const string JsonInstructionText =
+        "Copy this and give it to an AI together with the JSON from other queries when you want a chart that compares them.";
+    const string ExcelInstructionText =
+        "Select cell A1 in Excel and paste. If the paste lands in a single column, use Paste with the Text Import option, or Data > Text to Columns, and split on tabs. PercentOfMatches is that row's share of the query result, and PercentOfBook is the matches divided by the verses in that book, testament, or the Bible.";
+
+    static readonly string[] RunColors =
+    [
+        "#0d6efd",
+        "#198754",
+        "#b45309",
+        "#6f42c1",
+        "#dc3545",
+        "#0f766e",
+        "#be185d",
+        "#0369a1",
+    ];
+
+    static readonly JsonWriterOptions PrettyJson = new() { Indented = true };
+
+    readonly TagFilterSelection selection = new();
+    readonly List<AnalyzeRun> runs = [];
+
+    Dictionary<int, int> bookTotals = [];
+    List<TaggedVerseRow>? verses;
+    List<AnalyzeListRow> rows = [];
+    List<int> bookIds = [];
+    List<string> chapterKeys = [];
+    HashSet<int> closedBooks = [];
+    HashSet<string> openChapters = [];
+    AnalyzeRun? selected;
+    AnalyzeDocument? summaryView;
+    int bibleTotal;
+    int otTotal;
+    int ntTotal;
+    int nextNumber;
+    int showVersion;
+    int summaryVersion;
+    int chartStamp;
+    int drawnStamp;
+    int vegaStamp;
+    int vegaApplied = -1;
+    AnalyzeTab resultTab = AnalyzeTab.Chart;
+    AnalyzeOutputFormat outputFormat;
+    bool queryHelper = true;
+    bool running;
+    bool listLoading;
+    bool summaryLoading;
+    bool databaseReady;
+    bool filtersReady;
+    bool filtersLoading;
+    bool totalsReady;
+    bool vegaMounted;
+    bool vegaCopyReady;
+    bool specDirty;
+    bool vegaColor;
+    string vegaMark = "bar";
+    string vegaX = "book";
+    string vegaY = "percentOfBook";
+    string vegaSpec = "";
+    string generatedSpec = "";
+    string? vegaDrawnSpec;
+    string? vegaRenderedSpec;
+    string? summaryJson;
+    string? runError;
+    string? listError;
+    string? summaryError;
+    string? filterError;
+    string? chartError;
+    string? vegaError;
+    string? copyMessage;
+    string? outputCopyMessage;
+    string? builderCopyMessage;
+    string? chartCopyMessage;
+    string? chartCopyError;
+    string? appliedQuery;
+
+    [SupplyParameterFromQuery(Name = "query")]
+    public string? RequestedQuery { get; set; }
+
+    string Sql { get; set; } = "";
+
+    string VegaSpecText
+    {
+        get => vegaSpec;
+        set => vegaSpec = value ?? "";
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Databases.EnsureReadyAsync();
+        databaseReady = true;
+        if (!Databases.IsOpen)
+            return;
+
+        if (RequestedQuery is not null)
+            return;
+
+        WriteSql();
+        await OnQueryHelperChanged(new() { Value = queryHelper });
+    }
+
+    protected override Task OnParametersSetAsync() => ApplyRequestedQueryAsync();
+
+    async Task ApplyRequestedQueryAsync()
+    {
+        if (!databaseReady || !Databases.IsOpen)
+            return;
+
+        if (RequestedQuery is null)
+        {
+            appliedQuery = null;
+            return;
+        }
+
+        if (appliedQuery == RequestedQuery)
+            return;
+
+        queryHelper = false;
+        Sql = RequestedQuery;
+        if (running)
+            return;
+
+        appliedQuery = RequestedQuery;
+        await Run();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await DrawChartsAsync();
+        await DrawVegaAsync();
+    }
+
+    async Task DrawChartsAsync()
+    {
+        if (drawnStamp == chartStamp)
+            return;
+
+        drawnStamp = chartStamp;
+        var showCharts = resultTab == AnalyzeTab.Chart && selected is not null && runs.Count > 0;
+        var hadError = chartError is not null;
+        try
+        {
+            if (!showCharts)
+            {
+                await Js.InvokeVoidAsync("analyzeCharts.destroyAll");
+            }
+            else
+            {
+                await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-scope", ScopeChart());
+                if (BookBars().Count > 0)
+                    await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-books", BookChart());
+                else
+                    await Js.InvokeVoidAsync("analyzeCharts.destroy", "analyze-books");
+            }
+
+            if (!hadError)
+                return;
+
+            chartError = null;
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            chartError = ex.Message;
+            StateHasChanged();
+        }
+    }
+
+    async Task DrawVegaAsync()
+    {
+        var show = resultTab == AnalyzeTab.Builder && !summaryLoading && summaryView is not null;
+        if (!show)
+        {
+            if (vegaApplied == -1 && !vegaMounted)
+                return;
+
+            var wasMounted = vegaMounted;
+            vegaMounted = false;
+            vegaApplied = -1;
+            ForgetRenderedChart();
+            if (wasMounted)
+                await SafeDestroyVega();
+            return;
+        }
+
+        if (vegaApplied == vegaStamp)
+            return;
+
+        vegaApplied = vegaStamp;
+        ForgetRenderedChart();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(vegaDrawnSpec))
+            {
+                await SafeDestroyVega();
+                vegaMounted = false;
+                return;
+            }
+
+            var renderedSpec = vegaDrawnSpec;
+            await Js.InvokeVoidAsync("analyzeVega.render", "analyze-vega-view", renderedSpec);
+            vegaMounted = true;
+            var enableCopy = vegaDrawnSpec == renderedSpec;
+            if (enableCopy)
+            {
+                vegaRenderedSpec = renderedSpec;
+                vegaCopyReady = true;
+            }
+
+            if (vegaError is null)
+            {
+                if (enableCopy)
+                    StateHasChanged();
+                return;
+            }
+
+            vegaError = null;
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            vegaMounted = false;
+            ForgetRenderedChart();
+            vegaError = ex.Message;
+            StateHasChanged();
+        }
+    }
+
+    void ForgetRenderedChart()
+    {
+        vegaCopyReady = false;
+        vegaRenderedSpec = null;
+        chartCopyMessage = null;
+        chartCopyError = null;
+    }
+
+    async Task SafeDestroyVega()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("analyzeVega.destroy");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("analyzeCharts.destroyAll");
+            await Js.InvokeVoidAsync("analyzeVega.destroy");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    async Task OnQueryHelperChanged(ChangeEventArgs change)
+    {
+        queryHelper = change.Value is true;
+        if (!queryHelper)
+            return;
+
+        if (filtersReady)
+        {
+            WriteSql();
+            return;
+        }
+
+        if (filtersLoading)
+            return;
+
+        filtersLoading = true;
+        filterError = null;
+        try
+        {
+            await Catalog.LoadTagNamesAsync();
+            await Catalog.LoadBookNamesAsync();
+            await Topics.LoadTitlesAsync();
+            filtersReady = true;
+            if (queryHelper)
+                WriteSql();
+        }
+        catch (Exception ex)
+        {
+            filterError = ex.Message;
+        }
+        finally
+        {
+            filtersLoading = false;
+        }
+    }
+
+    string HelperHint() => queryHelper
+        ? "Choosing books, tags, or topics writes the VerseId query."
+        : "Edit the query, then run it.";
+
+    void OnFilterChanged()
+    {
+        selection.SyncSelected(Catalog.TagsById);
+        selection.RefreshSuggestions(Catalog);
+        if (queryHelper)
+            WriteSql();
+    }
+
+    void OnCleared()
+    {
+        selection.Clear(Catalog.TagsById);
+        OnFilterChanged();
+    }
+
+    void WriteSql() => Sql = VerseFilterSql.Write(selection, Catalog.Books, Topics.Topics);
+
+    async Task CopyNote()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("appDb.copyText", VerseIdSql.Note);
+            copyMessage = "Copied.";
+        }
+        catch (Exception ex)
+        {
+            copyMessage = ex.Message;
+        }
+    }
+
+    async Task Run()
+    {
+        if (running)
+            return;
+
+        runError = null;
+        var statement = Sql;
+        var bookFilterIds = CurrentBookFilter();
+        var rejection = VerseIdSql.Rejection(statement);
+        if (rejection is not null)
+        {
+            runError = rejection;
+            return;
+        }
+
+        running = true;
+        try
+        {
+            var ids = await Db.ReadVerseIdsAsync(statement);
+            await EnsureVerseTotalsAsync();
+            await Catalog.LoadBookNamesAsync();
+            RefreshScopeTotals();
+            var bookByVerse = await Db.GetBookIdsByVerseAsync(ids);
+            var found = new List<int>(bookByVerse.Count);
+            var counts = new Dictionary<int, int>();
+            foreach (var id in ids)
+            {
+                if (!bookByVerse.TryGetValue(id, out var bookId))
+                    continue;
+
+                found.Add(id);
+                counts[bookId] = counts.TryGetValue(bookId, out var count) ? count + 1 : 1;
+            }
+
+            var number = ++nextNumber;
+            var run = new AnalyzeRun
+            {
+                Number = number,
+                Sql = statement,
+                VerseIds = found.ToArray(),
+                CountsByBook = counts,
+                MatchCount = found.Count,
+                Color = RunColors[(number - 1) % RunColors.Length],
+                BookFilterIds = bookFilterIds,
+            };
+            runs.Add(run);
+            chartStamp++;
+            await Select(run);
+        }
+        catch (Exception ex)
+        {
+            runError = ex.Message;
+        }
+        finally
+        {
+            running = false;
+        }
+
+        if (RequestedQuery is not null && appliedQuery != RequestedQuery)
+            await ApplyRequestedQueryAsync();
+    }
+
+    int[]? CurrentBookFilter()
+    {
+        if (selection.BookIds.Count == 0)
+            return null;
+
+        var ids = new int[selection.BookIds.Count];
+        selection.BookIds.CopyTo(ids);
+        Array.Sort(ids);
+        return ids;
+    }
+
+    void ShowChartTab()
+    {
+        if (resultTab == AnalyzeTab.Chart)
+            return;
+
+        resultTab = AnalyzeTab.Chart;
+        chartStamp++;
+    }
+
+    void ShowResultTab()
+    {
+        if (resultTab == AnalyzeTab.Result)
+            return;
+
+        resultTab = AnalyzeTab.Result;
+        chartStamp++;
+    }
+
+    async Task ShowOutputTab()
+    {
+        if (resultTab != AnalyzeTab.Output)
+        {
+            resultTab = AnalyzeTab.Output;
+            chartStamp++;
+        }
+        else if (summaryView is not null || summaryLoading)
+        {
+            return;
+        }
+
+        await ShowSummaryAsync();
+    }
+
+    async Task ShowBuilderTab()
+    {
+        if (resultTab != AnalyzeTab.Builder)
+        {
+            resultTab = AnalyzeTab.Builder;
+            chartStamp++;
+        }
+        else if (summaryView is not null || summaryLoading)
+        {
+            return;
+        }
+
+        await ShowSummaryAsync();
+    }
+
+    async Task OnQueryChosen(ChangeEventArgs change)
+    {
+        if (!int.TryParse(change.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+            return;
+
+        await SelectNumber(number);
+    }
+
+    static string QueryNumber(int number) => number.ToString(CultureInfo.InvariantCulture);
+
+    void OnOutputFormat(ChangeEventArgs change)
+    {
+        outputFormat = change.Value?.ToString() switch
+        {
+            "excel" => AnalyzeOutputFormat.Excel,
+            "vega" => AnalyzeOutputFormat.Vega,
+            _ => AnalyzeOutputFormat.Json,
+        };
+        outputCopyMessage = null;
+    }
+
+    string OutputInstruction() => outputFormat == AnalyzeOutputFormat.Excel
+        ? ExcelInstructionText
+        : JsonInstructionText;
+
+    AnalyzeChartSpec ScopeChart() => BarSpec(ScopeBars(), 48);
+
+    AnalyzeChartSpec BookChart() => BarSpec(BookBars(), 14);
+
+    AnalyzeChartSpec BarSpec(IReadOnlyList<ScopeBar> bars, int thickness)
+    {
+        var count = bars.Count;
+        var labels = new string[count];
+        var data = new double?[count];
+        var matched = new int[count];
+        var totals = new int[count];
+        var places = new string[count];
+        var colors = new string[count];
+        var color = selected?.Color ?? RunColors[0];
+        for (var index = 0; index < count; index++)
+        {
+            var bar = bars[index];
+            labels[index] = bar.Place;
+            matched[index] = bar.Matched;
+            totals[index] = bar.Total;
+            places[index] = bar.Place;
+            data[index] = PercentValue(bar.Matched, bar.Total);
+            colors[index] = color;
+        }
+
+        return new AnalyzeChartSpec
+        {
+            Labels = labels,
+            Stacked = false,
+            Horizontal = false,
+            Legend = false,
+            MaxBarThickness = thickness,
+            Series =
+            [
+                new AnalyzeChartSeries
+                {
+                    Label = selected?.Label ?? "Query",
+                    Data = data,
+                    Matched = matched,
+                    Totals = totals,
+                    Places = places,
+                    Colors = colors,
+                },
+            ],
+        };
+    }
+
+    List<ScopeBar> ScopeBars()
+    {
+        var run = selected;
+        if (run is null)
+            return [];
+
+        RefreshScopeTotals();
+        var bars = new List<ScopeBar>
+        {
+            new() { Place = "Bible", Matched = run.MatchCount, Total = bibleTotal },
+        };
+        var side = FilterSide(run);
+        if (side != TestamentSide.New)
+        {
+            bars.Add(new ScopeBar
+            {
+                Place = "Old Testament",
+                Matched = CountInTestament(run, "OT"),
+                Total = otTotal,
+            });
+        }
+
+        if (side != TestamentSide.Old)
+        {
+            bars.Add(new ScopeBar
+            {
+                Place = "New Testament",
+                Matched = CountInTestament(run, "NT"),
+                Total = ntTotal,
+            });
+        }
+
+        return bars;
+    }
+
+    List<ScopeBar> BookBars()
+    {
+        var run = selected;
+        if (run is null)
+            return [];
+
+        var seen = new HashSet<int>();
+        var bars = new List<ScopeBar>();
+        HashSet<int>? filterSet = run.BookFilterIds is { Length: > 0 } ids
+            ? new HashSet<int>(ids)
+            : null;
+        foreach (var book in Catalog.Books)
+        {
+            if (!seen.Add(book.Id))
+                continue;
+
+            var matches = run.CountIn(book.Id);
+            if (filterSet is not null)
+            {
+                if (!filterSet.Contains(book.Id))
+                    continue;
+            }
+            else if (matches <= 0)
+            {
+                continue;
+            }
+
+            var total = bookTotals.TryGetValue(book.Id, out var verses) ? verses : 0;
+            bars.Add(new ScopeBar
+            {
+                Place = book.Name.Length == 0 ? book.Code : book.Name,
+                Matched = matches,
+                Total = total,
+            });
+        }
+
+        if (filterSet is not null && run.BookFilterIds is not null)
+        {
+            foreach (var id in run.BookFilterIds)
+            {
+                if (!seen.Add(id))
+                    continue;
+
+                var total = bookTotals.TryGetValue(id, out var verses) ? verses : 0;
+                bars.Add(new ScopeBar
+                {
+                    Place = "Book " + id.ToString(CultureInfo.InvariantCulture),
+                    Matched = run.CountIn(id),
+                    Total = total,
+                });
+            }
+        }
+        else if (filterSet is null)
+        {
+            foreach (var pair in run.CountsByBook.OrderBy(pair => pair.Key))
+            {
+                if (pair.Value <= 0 || !seen.Add(pair.Key))
+                    continue;
+
+                var total = bookTotals.TryGetValue(pair.Key, out var verses) ? verses : 0;
+                bars.Add(new ScopeBar
+                {
+                    Place = "Book " + pair.Key.ToString(CultureInfo.InvariantCulture),
+                    Matched = pair.Value,
+                    Total = total,
+                });
+            }
+        }
+
+        return bars;
+    }
+
+    string BookChartWidth()
+    {
+        var pixels = Math.Max(1, BookBars().Count) * 64;
+        return pixels.ToString(CultureInfo.InvariantCulture) + "px";
+    }
+
+    string ScopeMeasure()
+    {
+        var side = selected is null ? TestamentSide.All : FilterSide(selected);
+        if (side == TestamentSide.Old)
+            return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. Old Testament is the verses in those books. This query's book filter is only Old Testament books, so the New Testament bar is left out.";
+
+        if (side == TestamentSide.New)
+            return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. New Testament is the verses in those books. This query's book filter is only New Testament books, so the Old Testament bar is left out.";
+
+        return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. Old Testament and New Testament are the verses in those books.";
+    }
+
+    string BookMeasure()
+    {
+        if (selected is not null && HasBookFilter(selected))
+            return "Each bar is a book in this query's book filter, including a book with no matches. The length is this query's percentage of the verses in that book.";
+
+        return "Each bar is a book with at least one match. The length is this query's percentage of the verses in that book.";
+    }
+
+    string ScopeAria()
+    {
+        var side = selected is null ? TestamentSide.All : FilterSide(selected);
+        if (side == TestamentSide.Old)
+            return "Percent of the Bible and the Old Testament";
+        if (side == TestamentSide.New)
+            return "Percent of the Bible and the New Testament";
+        return "Percent of the Bible, the Old Testament, and the New Testament";
+    }
+
+    TestamentSide FilterSide(AnalyzeRun run)
+    {
+        var ids = run.BookFilterIds;
+        if (ids is null || ids.Length == 0)
+            return TestamentSide.All;
+
+        var old = false;
+        var newer = false;
+        var other = false;
+        var byId = new Dictionary<int, string>();
+        foreach (var book in Catalog.Books)
+            byId.TryAdd(book.Id, book.Testament);
+
+        foreach (var id in ids)
+        {
+            if (!byId.TryGetValue(id, out var testament))
+            {
+                other = true;
+                continue;
+            }
+
+            if (testament == BibleBookRow.OldTestament)
+                old = true;
+            else if (testament == BibleBookRow.NewTestament)
+                newer = true;
+            else
+                other = true;
+        }
+
+        if (other || old == newer)
+            return TestamentSide.All;
+
+        return old ? TestamentSide.Old : TestamentSide.New;
+    }
+
+    int CountInTestament(AnalyzeRun run, string testament)
+    {
+        var total = 0;
+        var seen = new HashSet<int>();
+        foreach (var book in Catalog.Books)
+        {
+            if (!seen.Add(book.Id) || TestamentCode(book.Testament) != testament)
+                continue;
+
+            total += run.CountIn(book.Id);
+        }
+
+        return total;
+    }
+
+    async Task SelectNumber(int number)
+    {
+        var run = runs.FirstOrDefault(item => item.Number == number);
+        if (run is not null)
+            await Select(run);
+    }
+
+    async Task RemoveNumber(int number)
+    {
+        var index = runs.FindIndex(item => item.Number == number);
+        if (index < 0)
+            return;
+
+        var removingSelected = selected?.Number == number;
+        runs.RemoveAt(index);
+        chartStamp++;
+        if (!removingSelected)
+            return;
+
+        closedBooks.Clear();
+        openChapters.Clear();
+        selected = runs.Count == 0 ? null : runs[Math.Min(index, runs.Count - 1)];
+        await OnSelectionChangedAsync();
+    }
+
+    async Task RemoveSelected()
+    {
+        if (selected is not null)
+            await RemoveNumber(selected.Number);
+    }
+
+    async Task Select(AnalyzeRun run)
+    {
+        if (selected?.Number == run.Number)
+        {
+            await ShowSelected();
+            return;
+        }
+
+        closedBooks.Clear();
+        openChapters.Clear();
+        selected = run;
+        if (resultTab == AnalyzeTab.Chart)
+            chartStamp++;
+
+        await OnSelectionChangedAsync();
+    }
+
+    async Task OnSelectionChangedAsync()
+    {
+        outputCopyMessage = null;
+        builderCopyMessage = null;
+        await ShowSelected();
+        if (UsesSummary(resultTab))
+            await ShowSummaryAsync();
+        else
+            ClearSummaryView();
+    }
+
+    static bool UsesSummary(AnalyzeTab tab) => tab is AnalyzeTab.Output or AnalyzeTab.Builder;
+
+    void ClearSummaryView()
+    {
+        summaryVersion++;
+        summaryLoading = false;
+        summaryError = null;
+        summaryView = null;
+        summaryJson = null;
+    }
+
+    async Task ShowSummaryAsync()
+    {
+        var version = ++summaryVersion;
+        summaryError = null;
+        var run = selected;
+        if (run?.Summary is { } cached && run.SummaryJson is not null)
+        {
+            summaryLoading = false;
+            summaryView = cached;
+            summaryJson = run.SummaryJson;
+            SyncVegaSpec();
+            return;
+        }
+
+        summaryLoading = true;
+        summaryView = null;
+        summaryJson = null;
+        if (!specDirty)
+            SyncVegaSpec();
+
+        if (run is null)
+        {
+            summaryLoading = false;
+            return;
+        }
+
+        try
+        {
+            await EnsureVerseTotalsAsync();
+            await Catalog.LoadBookNamesAsync();
+            if (version != summaryVersion)
+                return;
+
+            var places = await Db.GetVersePlacesAsync(run.VerseIds);
+            if (version != summaryVersion)
+                return;
+
+            var doc = BuildDocument(run, places);
+            var json = WriteSummary(doc);
+            run.Summary = doc;
+            run.SummaryJson = json;
+            if (version != summaryVersion || selected?.Number != run.Number)
+                return;
+
+            summaryLoading = false;
+            summaryView = doc;
+            summaryJson = json;
+            summaryError = null;
+            SyncVegaSpec();
+        }
+        catch (Exception ex)
+        {
+            if (version != summaryVersion)
+                return;
+
+            summaryLoading = false;
+            summaryView = null;
+            summaryJson = null;
+            summaryError = ex.Message;
+            if (!specDirty)
+                SyncVegaSpec();
+        }
+    }
+
+    AnalyzeDocument BuildDocument(AnalyzeRun run, IReadOnlyList<VersePlaceRow> places)
+    {
+        var books = OrderedBooks();
+        var otPop = 0;
+        var ntPop = 0;
+        var biblePop = 0;
+        var byId = new Dictionary<int, BookPopulation>();
+        foreach (var book in books)
+        {
+            byId[book.Id] = book;
+            biblePop += book.Verses;
+            if (book.Testament == "OT")
+                otPop += book.Verses;
+            else if (book.Testament == "NT")
+                ntPop += book.Verses;
+        }
+
+        bibleTotal = biblePop;
+        otTotal = otPop;
+        ntTotal = ntPop;
+
+        var numbersByCode = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var codeById = new Dictionary<int, string>();
+        foreach (var place in places)
+        {
+            if (place.BookCode.Length == 0)
+                continue;
+
+            codeById.TryAdd(place.BookId, place.BookCode);
+            if (!numbersByCode.TryGetValue(place.BookCode, out var list))
+            {
+                list = [];
+                numbersByCode[place.BookCode] = list;
+            }
+
+            list.Add(place.AccumulatedVerseNumber);
+        }
+
+        foreach (var list in numbersByCode.Values)
+            list.Sort();
+
+        var matchBooks = new List<BookMatch>();
+        var matchedCodes = new HashSet<string>(StringComparer.Ordinal);
+        var otMatch = 0;
+        var ntMatch = 0;
+        foreach (var book in books)
+        {
+            var count = run.CountIn(book.Id);
+            if (count <= 0)
+                continue;
+
+            matchBooks.Add(new BookMatch { Code = book.Code, Count = count });
+            matchedCodes.Add(book.Code);
+            if (book.Testament == "OT")
+                otMatch += count;
+            else if (book.Testament == "NT")
+                ntMatch += count;
+        }
+
+        foreach (var pair in run.CountsByBook.OrderBy(item => item.Key))
+        {
+            if (pair.Value <= 0 || byId.ContainsKey(pair.Key))
+                continue;
+            if (!codeById.TryGetValue(pair.Key, out var code) || code.Length == 0 || !matchedCodes.Add(code))
+                continue;
+
+            matchBooks.Add(new BookMatch { Code = code, Count = pair.Value });
+        }
+
+        var details = new List<BookDetail>();
+        var detailSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var book in books)
+        {
+            if (!numbersByCode.TryGetValue(book.Code, out var list) || list.Count == 0)
+                continue;
+
+            details.Add(new BookDetail { Code = book.Code, Verses = list.ToArray() });
+            detailSeen.Add(book.Code);
+        }
+
+        foreach (var code in numbersByCode.Keys.OrderBy(code => code, StringComparer.Ordinal))
+        {
+            if (!detailSeen.Add(code))
+                continue;
+
+            var list = numbersByCode[code];
+            if (list.Count == 0)
+                continue;
+
+            details.Add(new BookDetail { Code = code, Verses = list.ToArray() });
+            if (matchedCodes.Add(code))
+                matchBooks.Add(new BookMatch { Code = code, Count = list.Count });
+        }
+
+        return new AnalyzeDocument
+        {
+            PopulationOt = otPop,
+            PopulationNt = ntPop,
+            PopulationBible = biblePop,
+            Books = books,
+            MatchOt = otMatch,
+            MatchNt = ntMatch,
+            MatchBible = run.MatchCount,
+            MatchBooks = matchBooks,
+            Details = details,
+        };
+    }
+
+    List<BookPopulation> OrderedBooks()
+    {
+        var seenIds = new HashSet<int>();
+        var seenCodes = new HashSet<string>(StringComparer.Ordinal);
+        var books = new List<BookPopulation>();
+        foreach (var book in Catalog.Books)
+        {
+            if (book.Code.Length == 0 || !seenIds.Add(book.Id) || !seenCodes.Add(book.Code))
+                continue;
+
+            var verses = bookTotals.TryGetValue(book.Id, out var count) ? count : 0;
+            books.Add(new BookPopulation
+            {
+                Id = book.Id,
+                Code = book.Code,
+                Name = book.Name,
+                Testament = TestamentCode(book.Testament),
+                Verses = verses,
+            });
+        }
+
+        return books;
+    }
+
+    void RefreshScopeTotals()
+    {
+        var books = OrderedBooks();
+        if (books.Count == 0)
+            return;
+
+        var bible = 0;
+        var ot = 0;
+        var nt = 0;
+        foreach (var book in books)
+        {
+            bible += book.Verses;
+            if (book.Testament == "OT")
+                ot += book.Verses;
+            else if (book.Testament == "NT")
+                nt += book.Verses;
+        }
+
+        bibleTotal = bible;
+        otTotal = ot;
+        ntTotal = nt;
+    }
+
+    static string WriteSummary(AnalyzeDocument doc)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, PrettyJson))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("Population");
+            writer.WriteStartObject();
+            writer.WriteNumber("OT", doc.PopulationOt);
+            writer.WriteNumber("NT", doc.PopulationNt);
+            writer.WriteNumber("Bible", doc.PopulationBible);
+            writer.WritePropertyName("Books");
+            writer.WriteStartObject();
+            foreach (var book in doc.Books)
+                writer.WriteNumber(book.Code, book.Verses);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+
+            writer.WritePropertyName("Matches");
+            writer.WriteStartObject();
+            writer.WriteNumber("OT", doc.MatchOt);
+            writer.WriteNumber("NT", doc.MatchNt);
+            writer.WriteNumber("Bible", doc.MatchBible);
+            writer.WritePropertyName("Books");
+            writer.WriteStartObject();
+            foreach (var book in doc.MatchBooks)
+                writer.WriteNumber(book.Code, book.Count);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+
+            writer.WritePropertyName("Details");
+            writer.WriteStartObject();
+            foreach (var detail in doc.Details)
+            {
+                writer.WritePropertyName(detail.Code);
+                writer.WriteStartArray();
+                foreach (var number in detail.Verses)
+                    writer.WriteNumberValue(number);
+                writer.WriteEndArray();
+            }
+
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    string? ShownPayload()
+    {
+        var doc = summaryView;
+        var run = selected;
+        if (doc is null || run is null || summaryJson is null)
+            return null;
+
+        if (outputFormat == AnalyzeOutputFormat.Excel)
+            return WriteExcel(doc);
+
+        if (outputFormat == AnalyzeOutputFormat.Vega)
+            return WriteExportSpec(doc, run);
+
+        return summaryJson;
+    }
+
+    static string WriteExcel(AnalyzeDocument doc)
+    {
+        var matches = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var book in doc.MatchBooks)
+            matches[book.Code] = book.Count;
+
+        var builder = new StringBuilder();
+        builder.Append("Scope\tCode\tName\tPopulation\tMatches\tPercentOfBook\tPercentOfMatches\r\n");
+        AppendExcelRow(builder, "Bible", "", "", doc.PopulationBible, doc.MatchBible, doc.MatchBible);
+        AppendExcelRow(builder, "Old Testament", "OT", "Old Testament", doc.PopulationOt, doc.MatchOt, doc.MatchBible);
+        AppendExcelRow(builder, "New Testament", "NT", "New Testament", doc.PopulationNt, doc.MatchNt, doc.MatchBible);
+        foreach (var book in doc.Books)
+        {
+            var count = matches.TryGetValue(book.Code, out var matched) ? matched : 0;
+            AppendExcelRow(builder, "Book", book.Code, book.Name, book.Verses, count, doc.MatchBible);
+        }
+
+        return builder.ToString();
+    }
+
+    static void AppendExcelRow(
+        StringBuilder builder,
+        string scope,
+        string code,
+        string name,
+        int population,
+        int matches,
+        int resultTotal)
+    {
+        builder.Append(ExcelCell(scope));
+        builder.Append('\t');
+        builder.Append(ExcelCell(code));
+        builder.Append('\t');
+        builder.Append(ExcelCell(name));
+        builder.Append('\t');
+        builder.Append(Count(population));
+        builder.Append('\t');
+        builder.Append(Count(matches));
+        builder.Append('\t');
+        builder.Append(PercentText(RatioPercent(matches, population)));
+        builder.Append('\t');
+        builder.Append(PercentText(RatioPercent(matches, resultTotal)));
+        builder.Append("\r\n");
+    }
+
+    static string ExcelCell(string value) =>
+        value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+
+    async Task CopyOutput()
+    {
+        var payload = ShownPayload();
+        if (payload is null)
+            return;
+
+        try
+        {
+            await Js.InvokeVoidAsync("appDb.copyText", payload);
+            outputCopyMessage = "Copied.";
+        }
+        catch (Exception ex)
+        {
+            outputCopyMessage = ex.Message;
+        }
+    }
+
+    string WriteExportSpec(AnalyzeDocument doc, AnalyzeRun run)
+    {
+        var books = BookRows(doc, run);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, PrettyJson))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("$schema", VegaLiteSchema);
+            writer.WritePropertyName("data");
+            writer.WriteStartObject();
+            writer.WritePropertyName("values");
+            WriteVegaRows(writer, books);
+            writer.WriteEndObject();
+            writer.WritePropertyName("mark");
+            writer.WriteStartObject();
+            writer.WriteString("type", "bar");
+            writer.WriteString("color", run.Color);
+            writer.WriteEndObject();
+            writer.WritePropertyName("encoding");
+            writer.WriteStartObject();
+            WriteChannel(writer, "x", "name", "nominal", "Book", true, books.Count > 8);
+            WriteChannel(writer, "y", "percentOfMatches", "quantitative", "Percent of result", false, false);
+            WriteRatioTooltip(writer);
+            writer.WriteEndObject();
+            writer.WritePropertyName("width");
+            writer.WriteStartObject();
+            writer.WriteNumber("step", 36);
+            writer.WriteEndObject();
+            writer.WriteNumber("height", 280);
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    void OnVegaMark(ChangeEventArgs change)
+    {
+        vegaMark = change.Value?.ToString() == "arc" ? "arc" : "bar";
+        SyncVegaSpec();
+    }
+
+    void OnVegaX(ChangeEventArgs change)
+    {
+        vegaX = change.Value?.ToString() == "scope" ? "scope" : "book";
+        SyncVegaSpec();
+    }
+
+    void OnVegaY(ChangeEventArgs change)
+    {
+        vegaY = change.Value?.ToString() switch
+        {
+            "matched" => "matched",
+            "percentOfMatches" => "percentOfMatches",
+            _ => "percentOfBook",
+        };
+        SyncVegaSpec();
+    }
+
+    void OnVegaColorChanged(ChangeEventArgs change)
+    {
+        vegaColor = change.Value is true;
+        SyncVegaSpec();
+    }
+
+    void OnVegaEdited()
+    {
+        specDirty = vegaSpec != generatedSpec;
+        vegaCopyReady = false;
+    }
+
+    void ResetVegaFromHelper()
+    {
+        specDirty = false;
+        builderCopyMessage = null;
+        SyncVegaSpec();
+    }
+
+    void SyncVegaSpec()
+    {
+        if (specDirty)
+            return;
+
+        var next = summaryView is null || selected is null
+            ? ""
+            : WriteBuilderSpec(summaryView, selected);
+        if (next == vegaSpec && next == generatedSpec)
+            return;
+
+        vegaSpec = next;
+        generatedSpec = next;
+        vegaError = null;
+        vegaDrawnSpec = null;
+        ForgetRenderedChart();
+        vegaStamp++;
+    }
+
+    string WriteBuilderSpec(AnalyzeDocument doc, AnalyzeRun run)
+    {
+        var books = BookRows(doc, run);
+        var scopes = ScopeRows(doc);
+        var useScope = vegaX == "scope";
+        var yField = YField();
+        var arc = vegaMark == "arc";
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, PrettyJson))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("$schema", VegaLiteSchema);
+            writer.WritePropertyName("datasets");
+            writer.WriteStartObject();
+            writer.WritePropertyName("matches");
+            WriteVegaRows(writer, books);
+            writer.WritePropertyName("scopes");
+            WriteVegaRows(writer, scopes);
+            writer.WriteEndObject();
+            writer.WritePropertyName("data");
+            writer.WriteStartObject();
+            writer.WriteString("name", useScope ? "scopes" : "matches");
+            writer.WriteEndObject();
+            if (arc || vegaColor)
+            {
+                writer.WriteString("mark", arc ? "arc" : "bar");
+            }
+            else
+            {
+                writer.WritePropertyName("mark");
+                writer.WriteStartObject();
+                writer.WriteString("type", "bar");
+                writer.WriteString("color", run.Color);
+                writer.WriteEndObject();
+            }
+
+            writer.WritePropertyName("encoding");
+            writer.WriteStartObject();
+            if (arc)
+            {
+                WriteChannel(writer, "theta", yField, "quantitative", YTitle(), false, false);
+                if (vegaColor)
+                    WriteChannel(writer, "color", "testament", "nominal", "Testament", false, false);
+                else
+                    WriteChannel(writer, "color", "name", "nominal", useScope ? "Scope" : "Book", true, false);
+            }
+            else
+            {
+                WriteChannel(writer, "x", "name", "nominal", useScope ? "Scope" : "Book", true, !useScope && books.Count > 8);
+                WriteChannel(writer, "y", yField, "quantitative", YTitle(), false, false);
+                if (vegaColor)
+                    WriteChannel(writer, "color", "testament", "nominal", "Testament", false, false);
+            }
+
+            WriteRatioTooltip(writer);
+            writer.WriteEndObject();
+            writer.WritePropertyName("width");
+            if (!arc && !useScope)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("step", 36);
+                writer.WriteEndObject();
+            }
+            else
+            {
+                writer.WriteNumberValue(320);
+            }
+
+            writer.WriteNumber("height", arc ? 320 : 280);
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    string YField() => vegaY switch
+    {
+        "matched" => "matched",
+        "percentOfMatches" => "percentOfMatches",
+        _ => "percentOfBook",
+    };
+
+    string YTitle() => vegaY switch
+    {
+        "matched" => "Matched",
+        "percentOfMatches" => "Percent of result",
+        _ => "Percent of book",
+    };
+
+    List<VegaRow> BookRows(AnalyzeDocument doc, AnalyzeRun run)
+    {
+        var matches = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var book in doc.MatchBooks)
+            matches[book.Code] = book.Count;
+
+        var rows = new List<VegaRow>();
+        if (HasBookFilter(run))
+        {
+            var ids = new HashSet<int>(run.BookFilterIds!);
+            foreach (var book in doc.Books)
+            {
+                if (!ids.Contains(book.Id))
+                    continue;
+
+                var matched = matches.TryGetValue(book.Code, out var count) ? count : 0;
+                rows.Add(VegaFrom(book, matched, doc.MatchBible));
+            }
+
+            return rows;
+        }
+
+        foreach (var book in doc.Books)
+        {
+            if (!matches.TryGetValue(book.Code, out var count) || count <= 0)
+                continue;
+
+            rows.Add(VegaFrom(book, count, doc.MatchBible));
+        }
+
+        return rows;
+    }
+
+    static List<VegaRow> ScopeRows(AnalyzeDocument doc) =>
+    [
+        new VegaRow
+        {
+            Code = "Bible",
+            Name = "Bible",
+            Testament = "",
+            Matched = doc.MatchBible,
+            Population = doc.PopulationBible,
+            ResultTotal = doc.MatchBible,
+        },
+        new VegaRow
+        {
+            Code = "OT",
+            Name = "Old Testament",
+            Testament = "OT",
+            Matched = doc.MatchOt,
+            Population = doc.PopulationOt,
+            ResultTotal = doc.MatchBible,
+        },
+        new VegaRow
+        {
+            Code = "NT",
+            Name = "New Testament",
+            Testament = "NT",
+            Matched = doc.MatchNt,
+            Population = doc.PopulationNt,
+            ResultTotal = doc.MatchBible,
+        },
+    ];
+
+    static VegaRow VegaFrom(BookPopulation book, int matched, int resultTotal) => new()
+    {
+        Code = book.Code,
+        Name = book.Name.Length == 0 ? book.Code : book.Name,
+        Testament = book.Testament,
+        Matched = matched,
+        Population = book.Verses,
+        ResultTotal = resultTotal,
+    };
+
+    static void WriteVegaRows(Utf8JsonWriter writer, IReadOnlyList<VegaRow> rows)
+    {
+        writer.WriteStartArray();
+        foreach (var row in rows)
+            WriteVegaRow(writer, row);
+        writer.WriteEndArray();
+    }
+
+    static void WriteVegaRow(Utf8JsonWriter writer, VegaRow row)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("code", row.Code);
+        writer.WriteString("name", row.Name);
+        if (row.Testament.Length == 0)
+            writer.WriteNull("testament");
+        else
+            writer.WriteString("testament", row.Testament);
+        writer.WriteNumber("matched", row.Matched);
+        writer.WriteNumber("population", row.Population);
+        writer.WriteNumber("percentOfBook", RatioPercent(row.Matched, row.Population));
+        writer.WriteNumber("percentOfMatches", RatioPercent(row.Matched, row.ResultTotal));
+        writer.WriteEndObject();
+    }
+
+    static void WriteChannel(
+        Utf8JsonWriter writer,
+        string channel,
+        string field,
+        string type,
+        string title,
+        bool keepOrder,
+        bool angle)
+    {
+        writer.WritePropertyName(channel);
+        writer.WriteStartObject();
+        writer.WriteString("field", field);
+        writer.WriteString("type", type);
+        writer.WriteString("title", title);
+        if (keepOrder)
+            writer.WriteNull("sort");
+        if (angle)
+        {
+            writer.WritePropertyName("axis");
+            writer.WriteStartObject();
+            writer.WriteNumber("labelAngle", -45);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    static void WriteRatioTooltip(Utf8JsonWriter writer)
+    {
+        writer.WritePropertyName("tooltip");
+        writer.WriteStartArray();
+        WriteTip(writer, "matched", "Matched", null);
+        WriteTip(writer, "percentOfMatches", "Percent of result", ".1f");
+        WriteTip(writer, "population", "Population", null);
+        WriteTip(writer, "percentOfBook", "Percent of book", ".1f");
+        writer.WriteEndArray();
+    }
+
+    static void WriteTip(Utf8JsonWriter writer, string field, string title, string? format)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("field", field);
+        writer.WriteString("type", "quantitative");
+        writer.WriteString("title", title);
+        if (format is not null)
+            writer.WriteString("format", format);
+        writer.WriteEndObject();
+    }
+
+    bool CanCopyChart => vegaCopyReady && vegaRenderedSpec is not null && vegaSpec == vegaRenderedSpec;
+
+    void RenderVega()
+    {
+        builderCopyMessage = null;
+        ForgetRenderedChart();
+        var text = vegaSpec.Trim();
+        if (text.Length == 0)
+        {
+            vegaError = "Enter a Vega-Lite spec.";
+            vegaDrawnSpec = null;
+            vegaStamp++;
+            return;
+        }
+
+        try
+        {
+            using var parsed = JsonDocument.Parse(text);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                vegaError = "The Vega-Lite spec must be a JSON object.";
+                vegaDrawnSpec = null;
+                vegaStamp++;
+                return;
+            }
+        }
+        catch (JsonException ex)
+        {
+            vegaError = ex.Message;
+            vegaDrawnSpec = null;
+            vegaStamp++;
+            return;
+        }
+
+        vegaError = null;
+        vegaDrawnSpec = vegaSpec;
+        vegaStamp++;
+    }
+
+    async Task CopyChart()
+    {
+        if (!CanCopyChart)
+            return;
+
+        chartCopyMessage = null;
+        chartCopyError = null;
+        try
+        {
+            await Js.InvokeVoidAsync("analyzeVega.copy");
+            chartCopyMessage = "Copied.";
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            chartCopyError = ex.Message;
+        }
+    }
+
+    async Task CopyVegaPrompt()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("appDb.copyText", VegaPrompt());
+            builderCopyMessage = "Copied.";
+        }
+        catch (Exception ex)
+        {
+            builderCopyMessage = ex.Message;
+        }
+    }
+
+    string VegaPrompt()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("Return only a Vega-Lite JSON spec.");
+        builder.AppendLine();
+        builder.AppendLine("Dataset matches is one row per book. Dataset scopes is Bible, Old Testament, and New Testament.");
+        builder.AppendLine("Fields: code, name, testament (OT, NT, or null for Bible), matched, population, percentOfBook, percentOfMatches.");
+        builder.AppendLine("percentOfBook is matches divided by the verses in that row. percentOfMatches is matches divided by all matches in the query.");
+        var sample = SampleRowJson();
+        if (sample is not null)
+        {
+            builder.Append("Sample row: ");
+            builder.AppendLine(sample);
+        }
+
+        builder.AppendLine();
+        if (!string.IsNullOrWhiteSpace(vegaSpec))
+        {
+            builder.AppendLine("Current spec:");
+            builder.AppendLine(vegaSpec.Trim());
+            builder.AppendLine();
+        }
+
+        builder.AppendLine("Type what you want the chart to show on the blank line before you paste.");
+        builder.AppendLine();
+        return builder.ToString();
+    }
+
+    string? SampleRowJson()
+    {
+        if (summaryView is null || selected is null)
+            return null;
+
+        var books = BookRows(summaryView, selected);
+        var row = books.Count > 0 ? books[0] : ScopeRows(summaryView)[0];
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+            WriteVegaRow(writer, row);
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    async Task ShowSelected()
+    {
+        var version = ++showVersion;
+        listError = null;
+        var run = selected;
+        if (run is null)
+        {
+            verses = [];
+            listLoading = false;
+            RebuildRows();
+            return;
+        }
+
+        if (run.Verses is not null)
+        {
+            verses = run.Verses;
+            listLoading = false;
+            RebuildRows();
+            return;
+        }
+
+        listLoading = true;
+        verses = null;
+        try
+        {
+            var loaded = (await Db.GetVersesByIdsAsync(run.VerseIds)).ToList();
+            if (version != showVersion)
+                return;
+
+            if (Topics.Loaded)
+            {
+                foreach (var verse in loaded)
+                    verse.Topics = Topics.ChipsFor(verse.VerseId).ToList();
+            }
+            else
+            {
+                var chips = await Db.GetTopicChipsByVerseAsync(run.VerseIds);
+                if (version != showVersion)
+                    return;
+
+                foreach (var verse in loaded)
+                {
+                    verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
+                        ? verseChips
+                        : [];
+                }
+            }
+
+            run.Verses = loaded;
+            verses = loaded;
+            listLoading = false;
+            RebuildRows();
+        }
+        catch (Exception ex)
+        {
+            if (version != showVersion)
+                return;
+
+            listLoading = false;
+            verses = [];
+            listError = ex.Message;
+            RebuildRows();
+        }
+    }
+
+    void RebuildRows()
+    {
+        var next = new List<AnalyzeListRow>();
+        var nextBookIds = new List<int>();
+        var nextChapterKeys = new List<string>();
+        if (verses is not null)
+        {
+            var index = 0;
+            while (index < verses.Count)
+            {
+                var book = verses[index];
+                var bookStart = index;
+                while (index < verses.Count && verses[index].BookId == book.BookId)
+                    index++;
+
+                var bookOpen = !closedBooks.Contains(book.BookId);
+                nextBookIds.Add(book.BookId);
+                next.Add(new AnalyzeListRow
+                {
+                    Kind = AnalyzeListKind.Book,
+                    Key = $"b{book.BookId}",
+                    BookId = book.BookId,
+                    BookCode = book.BookCode,
+                    BookName = book.BookName,
+                    Count = index - bookStart,
+                    Open = bookOpen,
+                });
+
+                var chapterIndex = bookStart;
+                while (chapterIndex < index)
+                {
+                    var chapter = verses[chapterIndex];
+                    var chapterStart = chapterIndex;
+                    while (chapterIndex < index && verses[chapterIndex].Chapter == chapter.Chapter)
+                        chapterIndex++;
+
+                    var chapterKey = $"{book.BookId}:{chapter.Chapter}";
+                    nextChapterKeys.Add(chapterKey);
+                    if (!bookOpen)
+                        continue;
+
+                    var chapterOpen = openChapters.Contains(chapterKey);
+                    next.Add(new AnalyzeListRow
+                    {
+                        Kind = AnalyzeListKind.Chapter,
+                        Key = "c" + chapterKey,
+                        BookId = book.BookId,
+                        BookCode = book.BookCode,
+                        Chapter = chapter.Chapter,
+                        ChapterKey = chapterKey,
+                        Count = chapterIndex - chapterStart,
+                        Open = chapterOpen,
+                    });
+                    if (!chapterOpen)
+                        continue;
+
+                    for (var verseIndex = chapterStart; verseIndex < chapterIndex; verseIndex++)
+                    {
+                        var verse = verses[verseIndex];
+                        next.Add(new AnalyzeListRow
+                        {
+                            Kind = AnalyzeListKind.Verse,
+                            Key = $"v{book.BookId}:{chapter.Chapter}:{verse.VerseNumber}",
+                            Verse = verse,
+                        });
+                    }
+                }
+            }
+        }
+
+        bookIds = nextBookIds;
+        chapterKeys = nextChapterKeys;
+        rows = next;
+    }
+
+    static string TagHref(int id) => $"tags/{id}";
+
+    string RunSummary(AnalyzeRun run)
+    {
+        if (!HasBookFilter(run))
+            return Matched(run.MatchCount, bibleTotal, "the Bible");
+
+        return Matched(run.MatchCount, BookFilterTotal(run), "the selected books")
+            + ", "
+            + Percent(run.MatchCount, bibleTotal)
+            + " of the Bible";
+    }
+
+    EventCallback BookToggle(int bookId) =>
+        EventCallback.Factory.Create(this, () => ToggleBook(bookId));
+
+    void ToggleBook(int bookId)
+    {
+        if (!closedBooks.Add(bookId))
+            closedBooks.Remove(bookId);
+
+        RebuildRows();
+    }
+
+    EventCallback ChapterToggle(string key) =>
+        EventCallback.Factory.Create(this, () => ToggleChapter(key));
+
+    void ToggleChapter(string key)
+    {
+        if (!openChapters.Add(key))
+            openChapters.Remove(key);
+
+        RebuildRows();
+    }
+
+    void ExpandAll()
+    {
+        foreach (var bookId in bookIds)
+            closedBooks.Remove(bookId);
+
+        openChapters.Clear();
+        foreach (var key in chapterKeys)
+            openChapters.Add(key);
+
+        RebuildRows();
+    }
+
+    void CollapseAll()
+    {
+        foreach (var bookId in bookIds)
+            closedBooks.Add(bookId);
+
+        openChapters.Clear();
+        RebuildRows();
+    }
+
+    async Task EnsureVerseTotalsAsync()
+    {
+        if (totalsReady)
+            return;
+
+        bookTotals = await Db.GetVerseCountsByBookAsync();
+        bibleTotal = 0;
+        foreach (var count in bookTotals.Values)
+            bibleTotal += count;
+
+        totalsReady = true;
+    }
+
+    int BookFilterTotal(AnalyzeRun run)
+    {
+        var ids = run.BookFilterIds;
+        if (ids is null || ids.Length == 0)
+            return 0;
+
+        var total = 0;
+        foreach (var bookId in ids)
+        {
+            if (bookTotals.TryGetValue(bookId, out var count))
+                total += count;
+        }
+
+        return total;
+    }
+
+    static bool HasBookFilter(AnalyzeRun run) => run.BookFilterIds is { Length: > 0 };
+
+    static string Matched(int count, int total, string ofWhat)
+    {
+        var versesWord = count == 1
+            ? "1 matched verse"
+            : count.ToString(CultureInfo.InvariantCulture) + " matched verses";
+        return versesWord + ", " + Percent(count, total) + " of " + ofWhat;
+    }
+
+    static string Percent(int count, int total)
+    {
+        var value = total <= 0 ? 0 : count * 100d / total;
+        return value.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+    }
+
+    static double PercentValue(int count, int total) =>
+        total <= 0 ? 0 : count * 100d / total;
+
+    static decimal RatioPercent(int matched, int total)
+    {
+        if (total <= 0 || matched <= 0)
+            return 0.0m;
+
+        return Math.Round(matched * 100m / total, 1, MidpointRounding.AwayFromZero);
+    }
+
+    static string PercentText(decimal value) =>
+        value.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+
+    static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    static string TestamentCode(string testament) => testament switch
+    {
+        BibleBookRow.OldTestament => "OT",
+        BibleBookRow.NewTestament => "NT",
+        _ => "",
+    };
+
+    sealed class AnalyzeRun
+    {
+        public int Number { get; init; }
+        public string Label => "Query " + Number.ToString(CultureInfo.InvariantCulture);
+        public required string Sql { get; init; }
+        public required int[] VerseIds { get; init; }
+        public required Dictionary<int, int> CountsByBook { get; init; }
+        public int MatchCount { get; init; }
+        public required string Color { get; init; }
+        public int[]? BookFilterIds { get; init; }
+        public List<TaggedVerseRow>? Verses { get; set; }
+        public AnalyzeDocument? Summary { get; set; }
+        public string? SummaryJson { get; set; }
+
+        public int CountIn(int bookId) =>
+            CountsByBook.TryGetValue(bookId, out var count) ? count : 0;
+    }
+
+    sealed class AnalyzeDocument
+    {
+        public int PopulationOt { get; init; }
+        public int PopulationNt { get; init; }
+        public int PopulationBible { get; init; }
+        public required IReadOnlyList<BookPopulation> Books { get; init; }
+        public int MatchOt { get; init; }
+        public int MatchNt { get; init; }
+        public int MatchBible { get; init; }
+        public required IReadOnlyList<BookMatch> MatchBooks { get; init; }
+        public required IReadOnlyList<BookDetail> Details { get; init; }
+    }
+
+    sealed class BookPopulation
+    {
+        public int Id { get; init; }
+        public required string Code { get; init; }
+        public required string Name { get; init; }
+        public required string Testament { get; init; }
+        public int Verses { get; init; }
+    }
+
+    sealed class BookMatch
+    {
+        public required string Code { get; init; }
+        public int Count { get; init; }
+    }
+
+    sealed class BookDetail
+    {
+        public required string Code { get; init; }
+        public required int[] Verses { get; init; }
+    }
+
+    sealed class VegaRow
+    {
+        public required string Code { get; init; }
+        public required string Name { get; init; }
+        public required string Testament { get; init; }
+        public int Matched { get; init; }
+        public int Population { get; init; }
+        public int ResultTotal { get; init; }
+    }
+
+    sealed class AnalyzeChartSpec
+    {
+        public required string[] Labels { get; init; }
+        public bool Stacked { get; init; }
+        public bool Horizontal { get; init; }
+        public bool Legend { get; init; }
+        public int MaxBarThickness { get; init; } = 32;
+        public required IReadOnlyList<AnalyzeChartSeries> Series { get; init; }
+    }
+
+    sealed class AnalyzeChartSeries
+    {
+        public required string Label { get; init; }
+        public required double?[] Data { get; init; }
+        public required int[] Matched { get; init; }
+        public required int[] Totals { get; init; }
+        public required string[] Places { get; init; }
+        public required string[] Colors { get; init; }
+    }
+
+    sealed class ScopeBar
+    {
+        public required string Place { get; init; }
+        public int Matched { get; init; }
+        public int Total { get; init; }
+    }
+
+    enum AnalyzeTab
+    {
+        Chart,
+        Result,
+        Output,
+        Builder,
+    }
+
+    enum AnalyzeOutputFormat
+    {
+        Json,
+        Excel,
+        Vega,
+    }
+
+    enum TestamentSide
+    {
+        All,
+        Old,
+        New,
+    }
+
+    enum AnalyzeListKind
+    {
+        Book,
+        Chapter,
+        Verse,
+    }
+
+    sealed class AnalyzeListRow
+    {
+        public AnalyzeListKind Kind { get; init; }
+        public string Key { get; init; } = "";
+        public int BookId { get; init; }
+        public string BookCode { get; init; } = "";
+        public string BookName { get; init; } = "";
+        public int Chapter { get; init; }
+        public string ChapterKey { get; init; } = "";
+        public int Count { get; init; }
+        public bool Open { get; init; }
+        public TaggedVerseRow? Verse { get; init; }
+    }
+}

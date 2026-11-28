@@ -81,7 +81,7 @@ sealed class JevClient(string apiKey) : IDisposable
         return trimmed[..500];
     }
 
-    sealed record JevRequest(string Model, TopicState State, Dictionary<string, NoulQuestion> Questions);
+    sealed record JevRequest(string Model, TopicState State, Dictionary<string, TopicQuestion> Questions);
 }
 
 sealed class JevRetryException(int status) : Exception

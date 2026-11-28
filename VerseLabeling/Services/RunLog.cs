@@ -18,15 +18,38 @@ sealed class RunLog
 
     readonly string folder;
     bool headerWritten;
+    bool legacyHeader;
+    bool categoryHeader;
+    bool probabilityHeader;
 
     public RunLog(string folder)
     {
         this.folder = folder;
         var csv = Path.Combine(folder, "verses.csv");
         headerWritten = File.Exists(csv) && new FileInfo(csv).Length > 0;
+        if (!headerWritten)
+            return;
+
+        string? first = null;
+        foreach (var line in File.ReadLines(csv))
+        {
+            first = line;
+            break;
+        }
+
+        probabilityHeader = first is not null
+            && first.StartsWith("BookCode,Chapter,VerseNumber,Code,Kind,Option,SortOrder,Probability", StringComparison.Ordinal);
+        categoryHeader = first is not null
+            && !probabilityHeader
+            && first.StartsWith("BookCode,Chapter,VerseNumber,Code,Kind,Answer,Probability,Score,Category", StringComparison.Ordinal);
+        legacyHeader = first is not null
+            && !probabilityHeader
+            && !categoryHeader
+            && first.StartsWith("BookCode,Chapter,VerseNumber,Code,Answer,Probability", StringComparison.Ordinal)
+            && !first.Contains(",Kind,", StringComparison.Ordinal);
     }
 
-    public void WriteSettings(LabelRun run, int retryDelaySeconds, string? topics = null)
+    public void WriteSettings(CurrentRun run, int retryDelaySeconds, string? topics = null)
     {
         Directory.CreateDirectory(folder);
         var lines = new List<string>
@@ -51,7 +74,14 @@ sealed class RunLog
     {
         Directory.CreateDirectory(folder);
         var json = JsonSerializer.Serialize(
-            topics.Select(topic => new TopicFile(topic.Code, topic.Title, topic.Question)),
+            topics.Select(topic => new TopicFile(
+                topic.Code,
+                topic.Title,
+                topic.Question,
+                topic.Note,
+                topic.Kind.ToString(),
+                topic.Categories,
+                topic.Levels)),
             TopicJson);
         File.WriteAllText(Path.Combine(folder, "topics.json"), json + "\n", Utf8);
     }
@@ -113,12 +143,19 @@ sealed class RunLog
         var csv = new StringBuilder();
         if (!headerWritten)
         {
-            csv.Append("BookCode,Chapter,VerseNumber,Code,Answer,Probability\n");
+            csv.Append("BookCode,Chapter,VerseNumber,Code,Kind,Option,SortOrder,Probability\n");
             headerWritten = true;
+            probabilityHeader = true;
         }
 
         foreach (var verdict in verdicts)
         {
+            if (probabilityHeader)
+            {
+                AppendProbabilityRows(csv, bookCode, chapter, verdict);
+                continue;
+            }
+
             csv.Append(Csv(bookCode));
             csv.Append(',');
             csv.Append(chapter);
@@ -127,14 +164,91 @@ sealed class RunLog
             csv.Append(',');
             csv.Append(Csv(verdict.Topic.Code));
             csv.Append(',');
-            csv.Append(verdict.Answer);
+            if (!legacyHeader)
+            {
+                csv.Append(verdict.Topic.Kind.ToString());
+                csv.Append(',');
+            }
+
+            csv.Append(Csv(verdict.Answer));
             csv.Append(',');
-            csv.Append(verdict.Probability.ToString("0.############################", CultureInfo.InvariantCulture));
+            csv.Append(verdict.Topic.Kind == TopicKind.Noul ? DecimalText(verdict.Probability) : "");
+            if (!legacyHeader)
+            {
+                csv.Append(',');
+                csv.Append(verdict.Topic.Kind == TopicKind.Score ? ExpectedText(verdict) : "");
+                if (categoryHeader)
+                {
+                    csv.Append(',');
+                    csv.Append(verdict.Topic.Kind == TopicKind.Choice ? Csv(verdict.Answer) : "");
+                }
+            }
+
             csv.Append('\n');
         }
 
         File.AppendAllText(Path.Combine(folder, "verses.csv"), csv.ToString(), Utf8);
     }
+
+    static void AppendProbabilityRows(StringBuilder csv, string bookCode, int chapter, TopicVerdict verdict)
+    {
+        if (verdict.Topic.Kind == TopicKind.Noul)
+        {
+            AppendProbabilityRow(csv, bookCode, chapter, verdict, "", "", DecimalText(verdict.Probability));
+            return;
+        }
+
+        foreach (var item in verdict.Probabilities)
+        {
+            AppendProbabilityRow(
+                csv,
+                bookCode,
+                chapter,
+                verdict,
+                item.Text,
+                item.SortOrder.ToString(CultureInfo.InvariantCulture),
+                DecimalText(item.Probability));
+        }
+    }
+
+    static void AppendProbabilityRow(
+        StringBuilder csv,
+        string bookCode,
+        int chapter,
+        TopicVerdict verdict,
+        string option,
+        string sortOrder,
+        string probability)
+    {
+        csv.Append(Csv(bookCode));
+        csv.Append(',');
+        csv.Append(chapter);
+        csv.Append(',');
+        csv.Append(verdict.VerseNumber);
+        csv.Append(',');
+        csv.Append(Csv(verdict.Topic.Code));
+        csv.Append(',');
+        csv.Append(verdict.Topic.Kind.ToString());
+        csv.Append(',');
+        csv.Append(Csv(option));
+        csv.Append(',');
+        csv.Append(sortOrder);
+        csv.Append(',');
+        csv.Append(probability);
+        csv.Append('\n');
+    }
+
+    static string ExpectedText(TopicVerdict verdict)
+    {
+        decimal sum = 0;
+        foreach (var item in verdict.Probabilities)
+            sum += item.SortOrder * item.Probability;
+
+        return sum.ToString("0.############################", CultureInfo.InvariantCulture);
+    }
+
+    static string DecimalText(decimal? value) =>
+        value?.ToString("0.############################", CultureInfo.InvariantCulture) ?? "";
 
     static string Csv(string value)
     {
@@ -146,5 +260,12 @@ sealed class RunLog
 
     sealed record ChapterLog(string BookCode, int Chapter, string SummarySoFar, string ImmediateContext);
 
-    sealed record TopicFile(string Code, string Title, string Question);
+    sealed record TopicFile(
+        string Code,
+        string Title,
+        string Question,
+        string Note,
+        string Kind,
+        IReadOnlyList<string> Categories,
+        IReadOnlyList<string> Levels);
 }

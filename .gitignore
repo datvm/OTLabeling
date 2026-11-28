@@ -362,3 +362,8 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 /WebClient/wwwroot/labeling.sqlite
+/WebClient/wwwroot/catalog/
+/WebClient/wwwroot/dev-db/*.sqlite
+/WebClient/wwwroot/dev-db/*.db
+/db/catalog/
+/current-run.json

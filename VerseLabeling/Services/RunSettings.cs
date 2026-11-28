@@ -14,12 +14,12 @@ sealed class RunSettings
     public required int RetryDelaySeconds { get; init; }
     public required string BaseUrl { get; init; }
     public required string Model { get; init; }
-    public required int ResumeRunId { get; init; }
+    public required bool ForceNewRun { get; init; }
     public required decimal? InputTokenCost { get; init; }
     public required decimal? OutputTokenCost { get; init; }
     public required string? ReasoningEffort { get; init; }
 
-    public static RunSettings Read(AppConfig config)
+    public static RunSettings Read(AppConfig config, string configDirectory)
     {
         var ai = config.Ai ?? throw new LabelingException("Ai is missing.");
         var labeling = config.VerseLabeling ?? throw new LabelingException("VerseLabeling is missing.");
@@ -34,20 +34,21 @@ sealed class RunSettings
         if (step != StepName)
             throw new LabelingException($"Step '{step}' has no design file.");
 
-        var resumeRunId = ReadResume(labeling.ResumeRun);
+        var forceNewRun = ReadForceNewRun(labeling.ForceNewRun);
+        var resume = !forceNewRun && CurrentRun.Exists(configDirectory);
         IReadOnlyList<string> bookCodes;
         string chaptersText;
         ChapterRange? range;
-        if (resumeRunId == 0)
-        {
-            bookCodes = ReadBooks(labeling.Books);
-            chaptersText = ReadChapters(labeling.Chapters, out range);
-        }
-        else
+        if (resume)
         {
             bookCodes = [];
             chaptersText = "";
             range = null;
+        }
+        else
+        {
+            bookCodes = ReadBooks(labeling.Books);
+            chaptersText = ReadChapters(labeling.Chapters, out range);
         }
 
         return new RunSettings
@@ -62,7 +63,7 @@ sealed class RunSettings
             RetryDelaySeconds = ReadRetryDelay(labeling.RetryDelaySeconds),
             BaseUrl = baseUrl,
             Model = model,
-            ResumeRunId = resumeRunId,
+            ForceNewRun = forceNewRun,
             InputTokenCost = inputTokenCost,
             OutputTokenCost = outputTokenCost,
             ReasoningEffort = reasoningEffort,
@@ -100,16 +101,8 @@ sealed class RunSettings
         return (decimal)value;
     }
 
-    internal static int ReadResume(int? resumeRun)
-    {
-        if (resumeRun is null or 0)
-            return 0;
-
-        if (resumeRun < 0)
-            throw new LabelingException("ResumeRun must be zero or a run id.");
-
-        return resumeRun.Value;
-    }
+    internal static bool ReadForceNewRun(bool? forceNewRun) =>
+        forceNewRun == true;
 
     internal static string Require(string? value, string name)
     {

@@ -1,26 +1,30 @@
-﻿@inherits LayoutComponentBase
+@inherits LayoutComponentBase
+@inject DatabaseCatalog Databases
+@inject LabelingDatabase Database
+@implements IDisposable
 
-<div class="d-flex flex-column min-vh-100">
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-        <div class="container">
-            <a class="navbar-brand" href="">
-                <i class="fa-solid fa-book-open me-2"></i>OT Labeling
-            </a>
-            <ul class="navbar-nav">
-                <li class="nav-item">
-                    <NavLink class="nav-link" href="" Match="@(NavLinkMatch.All)">Books</NavLink>
-                </li>
-                <li class="nav-item">
-                    <NavLink class="nav-link" href="tags">Tags</NavLink>
-                </li>
-                <li class="nav-item">
-                    <NavLink class="nav-link" href="topics">Topics</NavLink>
-                </li>
-            </ul>
+<div class="site">
+    <a class="skip" href="#content">Skip to content</a>
+    @if (Database.IsQuerying)
+    {
+        <div class="querying-indicator" role="status" aria-live="polite">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>@("Querying...")
         </div>
-    </nav>
+    }
+    <header class="site-header">
+        <div class="frame site-bar">
+            <a class="site-name" href="">OT Labeling</a>
+            <nav class="site-nav" aria-label="Sections">
+                <NavLink href="" Match="@(NavLinkMatch.All)">Database</NavLink>
+                <NavLink href="books">Books</NavLink>
+                <NavLink href="tags">Tags</NavLink>
+                <NavLink href="topics">Topics</NavLink>
+                <NavLink href="analyze">Analyze</NavLink>
+            </nav>
+        </div>
+    </header>
 
-    <main class="container py-4 flex-grow-1">
+    <main id="content" class="frame site-main">
         @(Body)
     </main>
 </div>

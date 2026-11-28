@@ -3,8 +3,7 @@
 This file defines the step `label-is-israelites`.
 Read `Design.MD` for the config, the error rule, the AI client, the database, and the log folder.
 This step reads `BibleBook` and `BibleVerse`.
-This step writes `LabelRun`, `LabelRunTag`, `VerseTag`, `VerseTagParent`, and `VerseTagMapping`.
-This step does not write `VerseTagResolution`.
+This step writes `current-run.json`, `VerseTag`, `VerseTagParent`, and `VerseTagMapping`.
 This step writes a log.
 
 The root tags are People and Places.
@@ -200,19 +199,19 @@ The verse refers to no person, no people, and no place.
 
 A failed check does not write that chapter to `verses.csv`.
 A failed check does not write that chapter to `chapters.jsonl`.
-A failed check does not write that chapter to `LabelRunTag`, `VerseTagParent`, or `VerseTagMapping`.
+A failed check does not write that chapter to `VerseTagParent` or `VerseTagMapping`.
 A failed check does not create a `VerseTag` from that chapter.
-A failed check leaves that chapter's `LabelRunChapter.Filled` false.
+A failed check leaves that chapter's `Filled` false in `current-run.json`.
 
 ## Chapter order
 
-`Design.MD` defines `ResumeRun` and `LabelRunChapter`.
-A new run inserts one `LabelRunChapter` for every selected chapter before the first request.
+`Design.MD` defines `current-run.json`.
+A new run writes one plan object for every selected chapter before the first request.
 The program reads the books in the `Books` array order.
 The program completes one book before the next book.
 Inside a book, the program sends the selected chapters in ascending order.
 When the check succeeds, the program writes that chapter to the database.
-`Design.MD` defines the run result rows and the real-tag update.
+`Design.MD` defines the real-tag update.
 The program appends that chapter to the log after the database transaction commits.
 The program sends the next request after that append.
 The program writes `{book code} {chapter} started.` before that request.
@@ -236,7 +235,7 @@ The program writes these files:
 
 `{bookCode}` is `BibleBook.Code`.
 
-The program writes `run.txt` when it inserts the `LabelRun` row.
+The program writes `run.txt` when it writes `current-run.json`.
 `run.txt` lists these fields:
 
 - the step

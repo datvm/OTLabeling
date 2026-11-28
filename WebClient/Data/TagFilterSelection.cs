@@ -131,7 +131,7 @@ public sealed class TagFilterSelection
         }
 
         Suggestions = catalog.Tags
-            .Where(tag => CanSuggest(tag, query, catalog.Index))
+            .Where(tag => CanSuggest(tag, query))
             .OrderBy(tag => tag.Label, StringComparer.OrdinalIgnoreCase)
             .ThenBy(tag => catalog.Index.PathOf(tag.Id), StringComparer.OrdinalIgnoreCase)
             .Take(SuggestionLimit)
@@ -154,9 +154,9 @@ public sealed class TagFilterSelection
 
     static Dictionary<string, string> ReadTopics(IReadOnlyList<string>? values, IReadOnlyList<TopicRow> topics)
     {
-        var allowed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var allowed = new Dictionary<string, TopicRow>(StringComparer.OrdinalIgnoreCase);
         foreach (var topic in topics)
-            allowed[topic.Code] = topic.Code;
+            allowed[topic.Code] = topic;
 
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (values is null)
@@ -170,13 +170,22 @@ public sealed class TagFilterSelection
 
             var code = value[..split];
             var answer = value[(split + 1)..];
-            if (!allowed.TryGetValue(code, out var stored))
+            if (!allowed.TryGetValue(code, out var topic))
                 continue;
 
-            if (answer is not ("Yes" or "No"))
+            if (topic.Kind is TopicKinds.Score or TopicKinds.Choice)
+            {
+                if (!TopicOptionFilter.TryParse(answer, topic, out var option, out var min, out var max) || option is null)
+                    continue;
+
+                result[topic.Code] = TopicOptionFilter.Format(option.Text, min, max);
+                continue;
+            }
+
+            if (answer is not ("Yes" or "No" or "Ambiguous"))
                 continue;
 
-            result[stored] = answer;
+            result[topic.Code] = answer;
         }
 
         return result;
@@ -196,12 +205,9 @@ public sealed class TagFilterSelection
         return true;
     }
 
-    bool CanSuggest(VerseTagRow tag, string query, TagIndex index)
+    bool CanSuggest(VerseTagRow tag, string query)
     {
         if (TagIds.Contains(tag.Id))
-            return false;
-
-        if (HasVerseFilter && index.CountOf(tag.Id) == 0)
             return false;
 
         return tag.Label.Contains(query, StringComparison.OrdinalIgnoreCase);

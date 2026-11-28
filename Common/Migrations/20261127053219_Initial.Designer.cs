@@ -10,8 +10,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Common.Migrations
 {
     [DbContext(typeof(LabelingContext))]
-    [Migration("20261103115723_AddedRunResume")]
-    partial class AddedRunResume
+    [Migration("20261127053219_Initial")]
+    partial class Initial
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -167,60 +167,7 @@ namespace Common.Migrations
                     b.ToTable("BookOrderItems");
                 });
 
-            modelBuilder.Entity("Common.Entities.LabelRun", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("BaseUrl")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Books")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Chapters")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ImmediateContext")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Model")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("Rpm")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("RunKey")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Step")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Summary")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("RunKey")
-                        .IsUnique();
-
-                    b.ToTable("LabelRuns");
-                });
-
-            modelBuilder.Entity("Common.Entities.LabelRunChapter", b =>
+            modelBuilder.Entity("Common.Entities.ChapterContext", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -232,20 +179,11 @@ namespace Common.Migrations
                     b.Property<int>("Chapter")
                         .HasColumnType("INTEGER");
 
-                    b.Property<bool>("Filled")
-                        .HasColumnType("INTEGER");
-
                     b.Property<string>("ImmediateContext")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT")
                         .HasDefaultValue("");
-
-                    b.Property<int>("LabelRunId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("SortOrder")
-                        .HasColumnType("INTEGER");
 
                     b.Property<string>("SummarySoFar")
                         .IsRequired()
@@ -255,48 +193,77 @@ namespace Common.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("BookId");
-
-                    b.HasIndex("LabelRunId", "SortOrder")
+                    b.HasIndex("BookId", "Chapter")
                         .IsUnique();
 
-                    b.HasIndex("LabelRunId", "BookId", "Chapter")
-                        .IsUnique();
-
-                    b.ToTable("LabelRunChapters");
+                    b.ToTable("ChapterContexts");
                 });
 
-            modelBuilder.Entity("Common.Entities.LabelRunTag", b =>
+            modelBuilder.Entity("Common.Entities.Topic", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("LabelRunId")
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .UseCollation("NOCASE");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Noul");
+
+                    b.Property<string>("Note")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("Question")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("Topics");
+                });
+
+            modelBuilder.Entity("Common.Entities.TopicOption", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("TagIndex")
+                    b.Property<int>("SortOrder")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("VerseId")
-                        .HasColumnType("INTEGER");
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .UseCollation("NOCASE");
 
-                    b.Property<int>("VerseTagId")
+                    b.Property<int>("TopicId")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("VerseId");
-
-                    b.HasIndex("VerseTagId");
-
-                    b.HasIndex("LabelRunId", "VerseId", "TagIndex")
+                    b.HasIndex("TopicId", "SortOrder")
                         .IsUnique();
 
-                    b.HasIndex("LabelRunId", "VerseId", "VerseTagId")
+                    b.HasIndex("TopicId", "Text")
                         .IsUnique();
 
-                    b.ToTable("LabelRunTags");
+                    b.ToTable("TopicOptions", (string)null);
                 });
 
             modelBuilder.Entity("Common.Entities.VerseTag", b =>
@@ -342,13 +309,13 @@ namespace Common.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("VerseTagId");
-
                     b.HasIndex("VerseId", "TagIndex")
                         .IsUnique();
 
                     b.HasIndex("VerseId", "VerseTagId")
                         .IsUnique();
+
+                    b.HasIndex("VerseTagId", "VerseId");
 
                     b.ToTable("VerseTagMappings");
                 });
@@ -375,19 +342,19 @@ namespace Common.Migrations
                     b.ToTable("VerseTagParents");
                 });
 
-            modelBuilder.Entity("Common.Entities.VerseTagResolution", b =>
+            modelBuilder.Entity("Common.Entities.VerseTopicAnswer", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("ChosenRunId")
+                    b.Property<int?>("OptionId")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("RunAId")
-                        .HasColumnType("INTEGER");
+                    b.Property<decimal>("Probability")
+                        .HasColumnType("TEXT");
 
-                    b.Property<int>("RunBId")
+                    b.Property<int>("TopicId")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("VerseId")
@@ -395,19 +362,24 @@ namespace Common.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ChosenRunId");
+                    b.HasIndex("OptionId");
 
-                    b.HasIndex("RunAId");
+                    b.HasIndex(new[] { "TopicId", "OptionId", "Probability" }, "IX_VerseTopicAnswers_TopicId_OptionId_Probability");
 
-                    b.HasIndex("RunBId");
+                    b.HasIndex(new[] { "TopicId", "Probability" }, "IX_VerseTopicAnswers_TopicId_Probability_Noul")
+                        .HasFilter("\"OptionId\" IS NULL");
 
-                    b.HasIndex("VerseId")
-                        .IsUnique();
+                    b.HasIndex(new[] { "VerseId", "TopicId" }, "IX_VerseTopicAnswers_VerseId_TopicId");
 
-                    b.ToTable("VerseTagResolutions", t =>
-                        {
-                            t.HasCheckConstraint("CK_VerseTagResolution_Choice", "[RunAId] <> [RunBId] AND ([ChosenRunId] = [RunAId] OR [ChosenRunId] = [RunBId])");
-                        });
+                    b.HasIndex(new[] { "VerseId", "TopicId" }, "IX_VerseTopicAnswers_VerseId_TopicId_Noul")
+                        .IsUnique()
+                        .HasFilter("\"OptionId\" IS NULL");
+
+                    b.HasIndex(new[] { "VerseId", "TopicId", "OptionId" }, "IX_VerseTopicAnswers_VerseId_TopicId_OptionId")
+                        .IsUnique()
+                        .HasFilter("\"OptionId\" IS NOT NULL");
+
+                    b.ToTable("VerseTopicAnswers", (string)null);
                 });
 
             modelBuilder.Entity("Common.Entities.BibleVerse", b =>
@@ -459,38 +431,20 @@ namespace Common.Migrations
                     b.Navigation("BookOrder");
                 });
 
-            modelBuilder.Entity("Common.Entities.LabelRunChapter", b =>
+            modelBuilder.Entity("Common.Entities.ChapterContext", b =>
                 {
                     b.HasOne("Common.Entities.BibleBook", null)
                         .WithMany()
                         .HasForeignKey("BookId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
-
-                    b.HasOne("Common.Entities.LabelRun", null)
-                        .WithMany()
-                        .HasForeignKey("LabelRunId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
                 });
 
-            modelBuilder.Entity("Common.Entities.LabelRunTag", b =>
+            modelBuilder.Entity("Common.Entities.TopicOption", b =>
                 {
-                    b.HasOne("Common.Entities.LabelRun", null)
+                    b.HasOne("Common.Entities.Topic", null)
                         .WithMany()
-                        .HasForeignKey("LabelRunId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("Common.Entities.BibleVerse", null)
-                        .WithMany()
-                        .HasForeignKey("VerseId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("Common.Entities.VerseTag", null)
-                        .WithMany()
-                        .HasForeignKey("VerseTagId")
+                        .HasForeignKey("TopicId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -525,23 +479,16 @@ namespace Common.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("Common.Entities.VerseTagResolution", b =>
+            modelBuilder.Entity("Common.Entities.VerseTopicAnswer", b =>
                 {
-                    b.HasOne("Common.Entities.LabelRun", null)
+                    b.HasOne("Common.Entities.TopicOption", null)
                         .WithMany()
-                        .HasForeignKey("ChosenRunId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .HasForeignKey("OptionId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("Common.Entities.LabelRun", null)
+                    b.HasOne("Common.Entities.Topic", null)
                         .WithMany()
-                        .HasForeignKey("RunAId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("Common.Entities.LabelRun", null)
-                        .WithMany()
-                        .HasForeignKey("RunBId")
+                        .HasForeignKey("TopicId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 

@@ -96,23 +96,10 @@ static class TopicCheck
                 continue;
             }
 
-            if (!string.Equals(answer.Type, "noul", StringComparison.Ordinal) || answer.Noul is not decimal probability)
-            {
-                errors.Add($"Verse {verseNumber} topic {code} is not a yes/no answer.");
+            if (!ReadVerdict(answer, pair.Value.Topic, verseNumber, errors, out var verdict))
                 continue;
-            }
 
-            if (probability < 0 || probability > 1)
-            {
-                errors.Add($"Verse {verseNumber} topic {code} has a probability outside 0 to 1.");
-                continue;
-            }
-
-            verdicts.Add(new TopicVerdict(
-                verseNumber,
-                pair.Value.Topic,
-                Decide(probability),
-                probability));
+            verdicts.Add(verdict);
         }
 
         if (errors.Count > 0)
@@ -121,15 +108,146 @@ static class TopicCheck
         return new TopicChecked(errors, verdicts);
     }
 
+    public const string Yes = "Yes";
+    public const string No = "No";
+    public const string Ambiguous = "Ambiguous";
+
     public static string Decide(decimal probability)
     {
         if (probability >= YesAt)
-            return LabelRunTopicAnswer.Yes;
+            return Yes;
 
         if (probability <= NoAt)
-            return LabelRunTopicAnswer.No;
+            return No;
 
-        return LabelRunTopicAnswer.Ambiguous;
+        return Ambiguous;
+    }
+
+    static bool ReadVerdict(
+        JevAnswer answer,
+        RunTopic topic,
+        int verseNumber,
+        List<string> errors,
+        out TopicVerdict verdict)
+    {
+        verdict = null!;
+        var code = topic.Code;
+        if (topic.Kind == TopicKind.Score)
+        {
+            if (!string.Equals(answer.Type, "score", StringComparison.Ordinal))
+            {
+                errors.Add($"Verse {verseNumber} topic {code} is not a score.");
+                return false;
+            }
+
+            var probabilities = ReadIndexedProbabilities(answer.Probabilities, topic.Levels, verseNumber, code, "level", "levels", errors);
+            if (probabilities is null)
+                return false;
+
+            verdict = new TopicVerdict(verseNumber, topic, ExpectedText(probabilities), null, probabilities);
+            return true;
+        }
+
+        if (topic.Kind == TopicKind.Choice)
+        {
+            if (!string.Equals(answer.Type, "choice", StringComparison.Ordinal))
+            {
+                errors.Add($"Verse {verseNumber} topic {code} is not a category.");
+                return false;
+            }
+
+            var probabilities = ReadIndexedProbabilities(answer.Probabilities, topic.Categories, verseNumber, code, "option", "options", errors);
+            if (probabilities is null)
+                return false;
+
+            if (probabilities.Count == 0)
+            {
+                errors.Add($"Verse {verseNumber} topic {code} has no probabilities.");
+                return false;
+            }
+
+            verdict = new TopicVerdict(verseNumber, topic, Winning(probabilities).Text, null, probabilities);
+            return true;
+        }
+
+        if (!string.Equals(answer.Type, "noul", StringComparison.Ordinal) || answer.Noul is not decimal probability)
+        {
+            errors.Add($"Verse {verseNumber} topic {code} is not a yes/no answer.");
+            return false;
+        }
+
+        if (probability < 0 || probability > 1)
+        {
+            errors.Add($"Verse {verseNumber} topic {code} has a probability outside 0 to 1.");
+            return false;
+        }
+
+        verdict = new TopicVerdict(verseNumber, topic, Decide(probability), probability, []);
+        return true;
+    }
+
+    static List<TopicProbability>? ReadIndexedProbabilities(
+        Dictionary<string, decimal>? source,
+        IReadOnlyList<string> options,
+        int verseNumber,
+        string code,
+        string singular,
+        string plural,
+        List<string> errors)
+    {
+        if (source is null)
+        {
+            errors.Add($"Verse {verseNumber} topic {code} has no probabilities.");
+            return null;
+        }
+
+        if (source.Count != options.Count)
+        {
+            errors.Add($"Verse {verseNumber} topic {code} has {source.Count} probabilities for {options.Count} {plural}.");
+            return null;
+        }
+
+        var rows = new List<TopicProbability>(options.Count);
+        for (var index = 0; index < options.Count; index++)
+        {
+            var key = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!source.TryGetValue(key, out var probability))
+            {
+                errors.Add($"Verse {verseNumber} topic {code} has no probability for {singular} {key}.");
+                return null;
+            }
+
+            if (probability < 0 || probability > 1)
+            {
+                errors.Add($"Verse {verseNumber} topic {code} has a probability outside 0 to 1.");
+                return null;
+            }
+
+            rows.Add(new TopicProbability(index, options[index], probability));
+        }
+
+        return rows;
+    }
+
+    static string ExpectedText(IReadOnlyList<TopicProbability> rows)
+    {
+        decimal sum = 0;
+        foreach (var row in rows)
+            sum += row.SortOrder * row.Probability;
+
+        return sum.ToString("0.################", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    static TopicProbability Winning(IReadOnlyList<TopicProbability> rows)
+    {
+        var winner = rows[0];
+        for (var index = 1; index < rows.Count; index++)
+        {
+            if (rows[index].Probability > winner.Probability)
+                winner = rows[index];
+        }
+
+        return winner;
     }
 }
 
@@ -142,8 +260,16 @@ sealed class JevAnswer
 {
     public string? Type { get; set; }
     public decimal? Noul { get; set; }
+    public Dictionary<string, decimal>? Probabilities { get; set; }
 }
 
 sealed record TopicChecked(IReadOnlyList<string> Errors, IReadOnlyList<TopicVerdict> Verdicts);
 
-sealed record TopicVerdict(int VerseNumber, RunTopic Topic, string Answer, decimal Probability);
+sealed record TopicProbability(int SortOrder, string Text, decimal Probability);
+
+sealed record TopicVerdict(
+    int VerseNumber,
+    RunTopic Topic,
+    string Answer,
+    decimal? Probability,
+    IReadOnlyList<TopicProbability> Probabilities);

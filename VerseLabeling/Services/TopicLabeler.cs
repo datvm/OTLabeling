@@ -6,38 +6,45 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
 
     public async Task RunAsync(TopicSettings settings)
     {
-        LabelRun? run = null;
+        CurrentRun? run = null;
         SelectedChapter? current = null;
         try
         {
             List<SelectedChapter> chapters;
             List<RunTopic> topics;
-            if (settings.ResumeRunId == 0)
+            var stored = settings.ForceNewRun ? null : CurrentRun.Read(config.AppConfigPath);
+            if (stored is null)
             {
                 chapters = (await SelectChaptersAsync(settings)).ToList();
                 run = await InsertRunAsync(settings, chapters);
-                topics = await LoadTopicsAsync(run.Id);
-                Console.WriteLine($"Run {run.Id} started.");
+                topics = run.TopicList();
+                Console.WriteLine($"Run {run.RunKey} started.");
             }
             else
             {
-                run = await OpenRunAsync(settings);
-                topics = await LoadTopicsAsync(run.Id);
-                chapters = await MissingChaptersAsync(run);
+                if (!stored.Step.Equals(settings.Step, StringComparison.Ordinal))
+                    throw new LabelingException($"Run {stored.RunKey} is step '{stored.Step}'.");
+
+                run = stored;
+                run.Status = CurrentRun.StatusRunning;
+                run.Rpm = settings.Rpm;
+                run.BaseUrl = JevClient.BaseUrl;
+                run.Model = settings.Model;
+                run.Save(config.AppConfigPath);
+                topics = run.TopicList();
+                chapters = await run.MissingChaptersAsync(database);
                 if (chapters.Count == 0)
                 {
-                    run.Status = LabelRun.StatusCompleted;
-                    await database.SaveChangesAsync();
-                    Console.WriteLine($"Run {run.Id} has no missing chapters.");
+                    run.Status = CurrentRun.StatusCompleted;
+                    run.Save(config.AppConfigPath);
+                    Console.WriteLine($"Run {run.RunKey} has no missing chapters.");
                     return;
                 }
 
-                Console.WriteLine($"Run {run.Id} resumed. {chapters.Count} chapters remain.");
+                Console.WriteLine($"Run {run.RunKey} resumed. {chapters.Count} chapters remain.");
             }
 
-            if (topics.Count == 0 || topics.Any(topic => topic.Id <= 0))
-                throw new LabelingException($"Run {run.Id} has no topics.");
-
+            var topicIds = await TopicIdsAsync(topics);
             Console.WriteLine("Topics: " + string.Join(", ", topics.Select(topic => topic.Code)) + ".");
             var log = new RunLog(Path.Combine(
                 config.AppConfigPath,
@@ -89,14 +96,14 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
                 if (result.Errors.Count > 0)
                     throw new LabelingException("The check failed: " + string.Join(' ', result.Errors));
 
-                await SaveChapterAsync(run, chapter, topics, result.Verdicts);
+                await SaveChapterAsync(run, chapter, topics, result.Verdicts, topicIds);
                 log.AppendTopics(chapter.Book.Code, chapter.Chapter, result.Verdicts);
                 Console.WriteLine($"{chapter.Book.Code} {chapter.Chapter} done.");
             }
 
             current = null;
-            run.Status = LabelRun.StatusCompleted;
-            await database.SaveChangesAsync();
+            run.Status = CurrentRun.StatusCompleted;
+            run.Save(config.AppConfigPath);
             Console.WriteLine("Run completed.");
         }
         catch (Exception ex)
@@ -218,77 +225,6 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         return selected;
     }
 
-    async Task<LabelRun> OpenRunAsync(TopicSettings settings)
-    {
-        var run = await database.LabelRuns.FirstOrDefaultAsync(item => item.Id == settings.ResumeRunId);
-        if (run is null)
-            throw new LabelingException($"Run {settings.ResumeRunId} does not exist.");
-
-        if (!run.Step.Equals(settings.Step, StringComparison.Ordinal))
-            throw new LabelingException($"Run {run.Id} is step '{run.Step}'.");
-
-        database.LabelRuns.Attach(run);
-        run.Status = LabelRun.StatusRunning;
-        run.Rpm = settings.Rpm;
-        run.BaseUrl = JevClient.BaseUrl;
-        run.Model = settings.Model;
-        await database.SaveChangesAsync();
-        return run;
-    }
-
-    async Task<List<RunTopic>> LoadTopicsAsync(int runId)
-    {
-        var rows = await database.LabelRunTopics
-            .Where(topic => topic.LabelRunId == runId)
-            .OrderBy(topic => topic.SortOrder)
-            .ToListAsync();
-        if (rows.Count == 0)
-            throw new LabelingException($"Run {runId} has no topics.");
-
-        return rows
-            .Select(topic => new RunTopic(topic.Id, topic.Code, topic.Title, topic.Question, topic.SortOrder))
-            .ToList();
-    }
-
-    async Task<List<SelectedChapter>> MissingChaptersAsync(LabelRun run)
-    {
-        var plans = await database.LabelRunChapters
-            .Where(row => row.LabelRunId == run.Id)
-            .OrderBy(row => row.SortOrder)
-            .ToListAsync();
-        if (plans.Count == 0)
-            throw new LabelingException($"Run {run.Id} has no chapter plan.");
-
-        var pending = plans.Where(row => !row.Filled).ToList();
-        if (pending.Count == 0)
-            return [];
-
-        var books = await database.BibleBooks.ToDictionaryAsync(book => book.Id);
-        var firstOrder = plans[0].SortOrder;
-        var selected = new List<SelectedChapter>();
-        foreach (var plan in pending)
-        {
-            if (!books.TryGetValue(plan.BookId, out var book))
-                throw new LabelingException($"Run {run.Id} names a missing book.");
-
-            var verses = await database.BibleVerses
-                .Where(verse => verse.BookId == plan.BookId && verse.Chapter == plan.Chapter)
-                .OrderBy(verse => verse.VerseNumber)
-                .ToListAsync();
-            if (verses.Count == 0)
-                throw new LabelingException($"Chapter {plan.Chapter} is not in {book.Code}.");
-
-            selected.Add(new SelectedChapter(
-                book,
-                plan.Chapter,
-                verses,
-                plan.SortOrder,
-                plan.SortOrder == firstOrder));
-        }
-
-        return selected;
-    }
-
     static List<int> ChapterNumbers(string bookCode, List<int> stored, ChapterRange? range)
     {
         if (range is null)
@@ -312,62 +248,18 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         return numbers;
     }
 
-    async Task<LabelRun> InsertRunAsync(TopicSettings settings, IReadOnlyList<SelectedChapter> chapters)
+    async Task<CurrentRun> InsertRunAsync(TopicSettings settings, IReadOnlyList<SelectedChapter> chapters)
     {
-        var run = new LabelRun
-        {
-            RunKey = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture),
-            Step = settings.Step,
-            Books = string.Join(',', chapters.Select(chapter => chapter.Book.Code).Distinct()),
-            Chapters = settings.ChaptersText,
-            Summary = settings.Summary,
-            ImmediateContext = settings.ImmediateContext,
-            Rpm = settings.Rpm,
-            BaseUrl = JevClient.BaseUrl,
-            Model = settings.Model,
-            Status = LabelRun.StatusRunning,
-        };
-
+        IReadOnlyList<TopicSpec> resolved;
         await using var transaction = await database.Database.BeginTransactionAsync();
         try
         {
-            var resolved = await ResolveTopicsAsync(settings.Topics);
-            database.LabelRuns.Add(run);
-            await database.SaveChangesAsync();
-            var order = 1;
-            foreach (var chapter in chapters)
-            {
-                database.LabelRunChapters.Add(new LabelRunChapter
-                {
-                    LabelRunId = run.Id,
-                    BookId = chapter.Book.Id,
-                    Chapter = chapter.Chapter,
-                    SortOrder = order,
-                });
-                order++;
-            }
-
-            foreach (var topic in resolved)
-            {
-                database.LabelRunTopics.Add(new LabelRunTopic
-                {
-                    LabelRunId = run.Id,
-                    SortOrder = topic.SortOrder,
-                    Code = topic.Code,
-                    Title = topic.Title,
-                    Question = topic.Question,
-                });
-            }
-
+            resolved = await ResolveTopicsAsync(settings.Topics);
             await database.SaveChangesAsync();
             await transaction.CommitAsync();
         }
         catch (Exception ex)
         {
-            if (database.Entry(run).State != EntityState.Detached)
-                database.Entry(run).State = EntityState.Detached;
-
-            run.Id = 0;
             DetachExceptRun();
             if (ex is LabelingException)
                 throw;
@@ -378,13 +270,32 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
             if (detail.Contains("Topics.Code", StringComparison.OrdinalIgnoreCase))
                 throw new LabelingException("A topic code already exists.");
 
-            if (detail.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
-                throw new LabelingException("A run with this RunKey already exists.");
-
             throw new LabelingException("The database write failed: " + detail);
         }
 
         DetachExceptRun();
+        var topics = resolved
+            .Select(topic => new RunTopic(
+                topic.Code,
+                topic.Title,
+                topic.Question,
+                topic.Note ?? "",
+                topic.SortOrder,
+                topic.Kind ?? TopicKind.Noul,
+                topic.Categories,
+                topic.Levels))
+            .ToList();
+        var run = CurrentRun.Begin(
+            settings.Step,
+            settings.ChaptersText,
+            settings.Summary,
+            settings.ImmediateContext,
+            settings.Rpm,
+            JevClient.BaseUrl,
+            settings.Model,
+            chapters,
+            topics);
+        run.Save(config.AppConfigPath);
         return run;
     }
 
@@ -398,7 +309,6 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         foreach (var row in rows)
             byCode[row.Code] = row;
 
-        var resolved = new List<TopicSpec>(topics.Count);
         foreach (var topic in topics)
         {
             if (!byCode.TryGetValue(topic.Code, out var row))
@@ -410,6 +320,8 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
                     Code = topic.Code,
                     Title = title,
                     Question = question,
+                    Note = topic.Note ?? "",
+                    Kind = topic.Kind ?? TopicKind.Noul,
                 };
                 database.Topics.Add(row);
                 byCode[row.Code] = row;
@@ -421,15 +333,154 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
                     row.Title = topic.Title;
                 if (HasWords(topic.Question))
                     row.Question = topic.Question;
+                if (topic.Note is not null)
+                    row.Note = topic.Note;
 
                 row.Title = RequiredText(row.Title, topic.Code, "title");
                 row.Question = RequiredText(row.Question, topic.Code, "question");
-            }
+                if (topic.Kind is TopicKind kind && row.Kind != kind)
+                {
+                    if (await TopicHasAnswersAsync(row.Id))
+                        throw new LabelingException($"Topic '{topic.Code}' has answers, so its kind stays {row.Kind}.");
 
-            resolved.Add(new TopicSpec(row.Code, row.Title, row.Question, topic.SortOrder));
+                    row.Kind = kind;
+                }
+            }
+        }
+
+        await database.SaveChangesAsync();
+
+        var resolved = new List<TopicSpec>(topics.Count);
+        foreach (var topic in topics)
+        {
+            var row = byCode[topic.Code];
+            var options = await SyncOptionsAsync(row, topic);
+            var categories = row.Kind == TopicKind.Choice ? options : Array.Empty<string>();
+            var levels = row.Kind == TopicKind.Score ? options : Array.Empty<string>();
+            resolved.Add(new TopicSpec(
+                row.Code,
+                row.Title,
+                row.Question,
+                row.Note,
+                topic.SortOrder,
+                row.Kind,
+                categories,
+                levels));
         }
 
         return resolved;
+    }
+
+    async Task<IReadOnlyList<string>> SyncOptionsAsync(Topic row, TopicSpec topic)
+    {
+        if (row.Kind == TopicKind.Noul)
+        {
+            await RemoveOptionsAsync(row);
+            return [];
+        }
+
+        if (topic.Kind is null)
+            return await StoredOptionsAsync(row);
+
+        var wanted = row.Kind == TopicKind.Score ? topic.Levels : topic.Categories;
+        if (wanted.Count < TopicLimits.MinimumOptions)
+            throw new LabelingException($"Topic '{row.Code}' needs at least two options.");
+
+        if (row.Kind == TopicKind.Score && wanted.Count > TopicLimits.MaximumScoreLevels)
+            throw new LabelingException($"Topic '{row.Code}' has more than ten score levels.");
+
+        var existing = await database.TopicOptions
+            .Where(option => option.TopicId == row.Id)
+            .OrderBy(option => option.SortOrder)
+            .ToListAsync();
+        foreach (var option in existing)
+            database.TopicOptions.Attach(option);
+
+        var byText = new Dictionary<string, TopicOption>(StringComparer.OrdinalIgnoreCase);
+        foreach (var option in existing)
+            byText[option.Text] = option;
+
+        var keep = new List<TopicOption>();
+        foreach (var text in wanted)
+        {
+            if (byText.TryGetValue(text, out var option))
+                keep.Add(option);
+        }
+
+        var keepIds = keep.Select(option => option.Id).ToHashSet();
+        foreach (var option in existing)
+        {
+            if (keepIds.Contains(option.Id))
+                continue;
+
+            var used = await database.VerseTopicAnswers.AnyAsync(answer => answer.OptionId == option.Id);
+            if (used)
+                throw new LabelingException($"Topic '{row.Code}' option '{option.Text}' has answers.");
+
+            database.TopicOptions.Remove(option);
+        }
+
+        for (var index = 0; index < keep.Count; index++)
+            keep[index].SortOrder = -(index + 1);
+
+        if (existing.Count > 0)
+            await database.SaveChangesAsync();
+
+        for (var index = 0; index < wanted.Count; index++)
+        {
+            var text = wanted[index];
+            if (byText.TryGetValue(text, out var option) && keepIds.Contains(option.Id))
+            {
+                option.Text = text;
+                option.SortOrder = index;
+                continue;
+            }
+
+            database.TopicOptions.Add(new TopicOption
+            {
+                TopicId = row.Id,
+                Text = text,
+                SortOrder = index,
+            });
+        }
+
+        return wanted;
+    }
+
+    async Task RemoveOptionsAsync(Topic row)
+    {
+        var existing = await database.TopicOptions
+            .Where(option => option.TopicId == row.Id)
+            .ToListAsync();
+        foreach (var option in existing)
+        {
+            var used = await database.VerseTopicAnswers.AnyAsync(answer => answer.OptionId == option.Id);
+            if (used)
+                throw new LabelingException($"Topic '{row.Code}' option '{option.Text}' has answers.");
+
+            database.TopicOptions.Attach(option);
+            database.TopicOptions.Remove(option);
+        }
+    }
+
+    async Task<bool> TopicHasAnswersAsync(int topicId) =>
+        await database.VerseTopicAnswers.AnyAsync(answer => answer.TopicId == topicId);
+
+    async Task<IReadOnlyList<string>> StoredOptionsAsync(Topic row)
+    {
+        var texts = await database.TopicOptions
+            .Where(option => option.TopicId == row.Id)
+            .OrderBy(option => option.SortOrder)
+            .ThenBy(option => option.Id)
+            .Select(option => option.Text)
+            .ToListAsync();
+        if (texts.Count < TopicLimits.MinimumOptions)
+            throw new LabelingException($"Topic '{row.Code}' needs at least two options.");
+
+        if (row.Kind == TopicKind.Score && texts.Count > TopicLimits.MaximumScoreLevels)
+            throw new LabelingException($"Topic '{row.Code}' has more than ten score levels.");
+
+        return texts;
     }
 
     static string RequiredText(string text, string code, string field)
@@ -440,11 +491,32 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         return text.Trim();
     }
 
+    async Task<Dictionary<string, int>> TopicIdsAsync(IReadOnlyList<RunTopic> topics)
+    {
+        var codes = topics.Select(topic => topic.Code).ToArray();
+        var rows = await database.Topics
+            .Where(row => codes.Contains(row.Code))
+            .Select(row => new { row.Id, row.Code })
+            .ToListAsync();
+        var byCode = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+            byCode[row.Code] = row.Id;
+
+        foreach (var topic in topics)
+        {
+            if (!byCode.ContainsKey(topic.Code))
+                throw new LabelingException($"Topic '{topic.Code}' is not stored.");
+        }
+
+        return byCode;
+    }
+
     async Task SaveChapterAsync(
-        LabelRun run,
+        CurrentRun run,
         SelectedChapter chapter,
         IReadOnlyList<RunTopic> topics,
-        IReadOnlyList<TopicVerdict> verdicts)
+        IReadOnlyList<TopicVerdict> verdicts,
+        IReadOnlyDictionary<string, int> topicIds)
     {
         await using var transaction = await database.Database.BeginTransactionAsync();
         try
@@ -456,48 +528,75 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
                 if (rows.Count != topics.Count)
                     throw new LabelingException($"Verse {verse.VerseNumber} topic count is {rows.Count}.");
 
-                foreach (var verdict in rows)
-                {
-                    database.LabelRunTopicAnswers.Add(new LabelRunTopicAnswer
-                    {
-                        LabelRunId = run.Id,
-                        VerseId = verse.Id,
-                        LabelRunTopicId = verdict.Topic.Id,
-                        Answer = verdict.Answer,
-                        Probability = verdict.Probability,
-                    });
-                }
             }
 
             var verseIds = chapter.Verses.Select(verse => verse.Id).ToArray();
-            var codes = topics.Select(topic => topic.Code).ToArray();
+            var ids = topics.Select(topic => topicIds[topic.Code]).ToArray();
             await database.VerseTopicAnswers
-                .Where(row => verseIds.Contains(row.VerseId) && codes.Contains(row.Code))
+                .Where(row => verseIds.Contains(row.VerseId) && ids.Contains(row.TopicId))
                 .ExecuteDeleteAsync();
+
+            var optionRows = await database.TopicOptions
+                .Where(option => ids.Contains(option.TopicId))
+                .ToListAsync();
+            var optionsByTopic = new Dictionary<int, Dictionary<int, int>>();
+            foreach (var option in optionRows)
+            {
+                if (!optionsByTopic.TryGetValue(option.TopicId, out var byOrder))
+                {
+                    byOrder = [];
+                    optionsByTopic[option.TopicId] = byOrder;
+                }
+
+                byOrder[option.SortOrder] = option.Id;
+            }
 
             foreach (var verse in chapter.Verses)
             {
                 foreach (var verdict in byVerse[verse.VerseNumber])
                 {
-                    database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                    var topicId = topicIds[verdict.Topic.Code];
+                    if (verdict.Topic.Kind == TopicKind.Noul)
                     {
-                        VerseId = verse.Id,
-                        Code = verdict.Topic.Code,
-                        Answer = verdict.Answer,
-                        Probability = verdict.Probability,
-                        LabelRunId = run.Id,
-                    });
+                        if (verdict.Probability is not decimal probability)
+                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probability.");
+
+                        database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                        {
+                            VerseId = verse.Id,
+                            TopicId = topicId,
+                            Probability = probability,
+                        });
+                        continue;
+                    }
+
+                    if (verdict.Probabilities.Count == 0)
+                        throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probabilities.");
+
+                    if (!optionsByTopic.TryGetValue(topicId, out var byOrder))
+                        throw new LabelingException($"Topic '{verdict.Topic.Code}' has no options.");
+
+                    foreach (var item in verdict.Probabilities)
+                    {
+                        if (!byOrder.TryGetValue(item.SortOrder, out var optionId))
+                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no option {item.SortOrder}.");
+
+                        database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                        {
+                            VerseId = verse.Id,
+                            TopicId = topicId,
+                            OptionId = optionId,
+                            Probability = item.Probability,
+                        });
+                    }
                 }
             }
 
-            var plan = await database.LabelRunChapters
-                .Where(row => row.LabelRunId == run.Id && row.BookId == chapter.Book.Id && row.Chapter == chapter.Chapter)
-                .FirstAsync();
-            database.LabelRunChapters.Attach(plan);
-            plan.Filled = true;
             await database.SaveChangesAsync();
             await transaction.CommitAsync();
             DetachExceptRun();
+            run.MarkFilled(chapter.Book.Code, chapter.Chapter);
+            run.Save(config.AppConfigPath);
         }
         catch
         {
@@ -523,37 +622,28 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
     static bool HasWords(string? text) =>
         text?.Any(char.IsLetterOrDigit) == true;
 
-    async Task MarkFailedAsync(LabelRun? run)
+    Task MarkFailedAsync(CurrentRun? run)
     {
-        if (run is not { Id: > 0 })
-            return;
+        if (run is null || string.IsNullOrWhiteSpace(run.RunKey))
+            return Task.CompletedTask;
 
         try
         {
-            DetachExceptRun();
-            if (database.Entry(run).State == EntityState.Detached)
-                database.Attach(run);
-
-            var entry = database.Entry(run);
-            entry.Property(item => item.Status).CurrentValue = LabelRun.StatusFailed;
-            entry.Property(item => item.Status).IsModified = true;
-            await database.SaveChangesAsync();
+            run.Status = CurrentRun.StatusFailed;
+            run.Save(config.AppConfigPath);
         }
         catch
         {
             // The original error still exits the process.
         }
+
+        return Task.CompletedTask;
     }
 
     void DetachExceptRun()
     {
         foreach (var entry in database.ChangeTracker.Entries().ToList())
-        {
-            if (entry.Entity is LabelRun)
-                continue;
-
             entry.State = EntityState.Detached;
-        }
     }
 
     string Redact(string message) =>

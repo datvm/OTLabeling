@@ -12,10 +12,22 @@
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.12" PrivateAssets="all" />
 	</ItemGroup>
 
-	<Target Name="CopyLocalDatabase" BeforeTargets="AssignTargetPaths">
+	<Target Name="PrepareDevDatabase" BeforeTargets="AssignTargetPaths">
 		<Copy SourceFiles="..\db\out\labeling.sqlite"
-			  DestinationFiles="wwwroot\labeling.sqlite"
+			  DestinationFiles="wwwroot\dev-db\labeling.sqlite"
 			  SkipUnchangedFiles="true"
-			  Condition="Exists('..\db\out\labeling.sqlite')" />
+			  Condition="'$(Configuration)' == 'Debug' AND Exists('..\db\out\labeling.sqlite')" />
+		<ItemGroup Condition="'$(Configuration)' == 'Debug'">
+			<Content Include="wwwroot\dev-db\labeling.sqlite" Condition="Exists('wwwroot\dev-db\labeling.sqlite')" CopyToPublishDirectory="Never" />
+			<Content Include="wwwroot\dev-db\manifest.json" Condition="Exists('wwwroot\dev-db\manifest.json')" CopyToPublishDirectory="Never" />
+		</ItemGroup>
+		<ItemGroup Condition="'$(Configuration)' == 'Release'">
+			<Content Remove="wwwroot\dev-db\**" />
+		</ItemGroup>
+		<RemoveDir Directories="wwwroot\dev-db" Condition="'$(Configuration)' == 'Release'" />
+		<ItemGroup>
+			<Content Remove="wwwroot\catalog\**" />
+		</ItemGroup>
+		<RemoveDir Directories="wwwroot\catalog" />
 	</Target>
 </Project>

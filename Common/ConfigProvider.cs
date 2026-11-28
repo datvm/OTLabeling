@@ -83,7 +83,7 @@ public record VerseLabelingConfig(
     string? ImmediateContext,
     int? Rpm,
     int? RetryDelaySeconds,
-    int? ResumeRun,
+    bool? ForceNewRun,
     TopicConfig[]? Topics = null
 );
 
@@ -94,5 +94,9 @@ public record JevConfig(
 public record TopicConfig(
     string? Code,
     string? Title,
-    string? Question
+    string? Question,
+    string? Note = null,
+    string? Kind = null,
+    string[]? Categories = null,
+    string[]? Levels = null
 );

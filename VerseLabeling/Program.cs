@@ -29,7 +29,7 @@ static async Task RunAsync()
 
         if (step == TopicLabeler.StepName)
         {
-            var topicSettings = TopicSettings.Read(config.AppConfig);
+            var topicSettings = TopicSettings.Read(config.AppConfig, config.AppConfigPath);
             var jevKey = ApiKeyReader.ReadJev();
             await using var topicScope = provider.CreateAsyncScope();
             var topicDatabase = topicScope.ServiceProvider.GetRequiredService<LabelingContext>();
@@ -38,7 +38,7 @@ static async Task RunAsync()
             return;
         }
 
-        var settings = RunSettings.Read(config.AppConfig);
+        var settings = RunSettings.Read(config.AppConfig, config.AppConfigPath);
         apiKey = ApiKeyReader.Read();
 
         await using var scope = provider.CreateAsyncScope();

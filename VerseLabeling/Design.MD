@@ -26,10 +26,8 @@ Use these names with the same meaning in every step.
 - Group name: a specific name for one group. The model writes it. It is not from a fixed list.
 - Person name: a specific name for one person. The model writes it. It is not from a fixed list.
 - Place name: a specific name for one place. The model writes it. It is not from a fixed list.
-- Run: one execution of one step. The table is `LabelRun`.
-- Run result: the tags one run gave one verse. The table is `LabelRunTag`.
-- Real tags: the tags a screen reads for a verse. The table is `VerseTagMapping`.
-- Resolution: a human choice between two run results for one verse. The table is `VerseTagResolution`.
+- Run: one execution of one step. The file is `current-run.json`.
+- Real tags: the tags a screen reads for a verse. The table is `VerseTagMapping`. The latest run that labels the verse replaces these tags.
 
 `BookLabel` marks a whole book.
 A verse tag marks a verse.
@@ -69,7 +67,7 @@ A step name with no design file is an error.
 - `Topics`: the topic list for `label-topics`. `Design-Step2.MD` defines it. `label-is-israelites` does not read it.
 - `Rpm`: the request limit.
 - `RetryDelaySeconds`: the wait before another attempt after HTTP 429 or HTTP 503. A missing value means 30.
-- `ResumeRun`: a `LabelRun` id to continue. `0` starts a new run. A missing value means `0`.
+- `ForceNewRun`: true ignores `current-run.json` and starts a new run. A missing value means false. False continues `current-run.json` when that file exists.
 
 A future step adds one step name and one design file.
 `Design-Clear.MD` defines `clear-runs`.
@@ -101,7 +99,7 @@ The two token costs in the example are examples.
   "ImmediateContext": "",
   "Rpm": 15,
   "RetryDelaySeconds": 30,
-  "ResumeRun": 0
+  "ForceNewRun": false
 }
 ```
 
@@ -147,17 +145,16 @@ These cases are errors:
 - A database write fails.
 
 The program validates the config before the first request.
-The program does not insert a run row when the error is in that validation.
+The program does not write `current-run.json` when the error is in that validation.
 Every API response follows the next three rules.
 The program writes a response body to the raw file before it checks the body.
 The program does not write a raw file when the API returns no body.
 The program writes `raw/{bookCode}-{chapter}.txt` with the latest body.
 When one of those check retries runs, the program also writes `raw/{bookCode}-{chapter}-{attempt}.txt` for each body.
 `{attempt}` starts at 1.
-When the run row for this process exists, the program sets `Status` to `Failed` before it exits.
-The program does not change a run row that another process inserted.
+When `current-run.json` for this process exists, the program sets `Status` to `Failed` before it exits.
 The program does not write the failed chapter to the success log.
-The program does not write the failed chapter to the run result tables.
+The program does not write the failed chapter to the result tables.
 The program does not send the next chapter.
 The program does not start another book.
 
@@ -215,7 +212,7 @@ The program exits.
 
 When `Chapters` is missing, the program selects every chapter of each selected book.
 A blank value selects every chapter of each selected book.
-In `run.txt` and in `LabelRun.Chapters`, that selection is the text `all`.
+In `run.txt` and in `current-run.json`, that selection is the text `all`.
 
 ## First-request context
 
@@ -367,11 +364,7 @@ Add a `DbSet` for each one on `LabelingContext`.
 - `VerseTag`
 - `VerseTagParent`
 - `VerseTagMapping`
-- `LabelRun`
-- `LabelRunChapter`
 - `ChapterContext`
-- `LabelRunTag`
-- `VerseTagResolution`
 
 Only the user creates the migration with the EF tools.
 
@@ -419,7 +412,6 @@ Those names are examples. They are not the catalog.
 
 The database rejects a delete of a tag that is still a parent or a child.
 The database rejects a delete of a tag that still has a verse mapping.
-The database rejects a delete of a tag that still has a run result.
 
 ### VerseTagParent
 
@@ -456,20 +448,40 @@ One verse tag can mark many verses.
 
 Index `VerseTagId` on `VerseTagMapping`.
 
-### LabelRun
+### Current run
 
-One row is one run.
-The program inserts the row after config validation and before the first request.
-The same transaction inserts one `LabelRunChapter` row for every selected chapter.
+The program stores the run in `current-run.json`.
+That file sits in the same folder as `project-conf.json`.
+The database does not store a run.
+The database stores the result of a run.
+The program writes the file after config validation and before the first request.
+The file lists every selected chapter.
 `Status` starts as `Running`.
 The program sets `Status` to `Completed` after the last selected chapter is stored.
-The program sets `Status` to `Failed` when an error occurs after this insert.
-The program writes `Run {id} started.` before the first request.
+The program sets `Status` to `Failed` when an error occurs after this write.
+The program writes `Run {run-key} started.` before the first request.
 
-Columns:
+`ForceNewRun` true ignores the file and writes a new one.
+A missing `ForceNewRun` means false.
+False reads the file when it exists.
+A missing file starts a new run.
+A resumed run does not read `Books`, `Chapters`, `Summary`, or `ImmediateContext`.
+The program uses the current `Rpm`, `RetryDelaySeconds`, `BaseUrl`, and `Model`.
+The program writes `Rpm`, `BaseUrl`, and `Model` back onto the file.
+The program sends only the chapters whose `Filled` is false, in `SortOrder`.
+A chapter after chapter 1 uses the `ChapterContext` of the previous chapter number in that book.
+The program does not use a filled chapter that is not the previous chapter number.
+The program writes `Run {run-key} resumed.` and the count of remaining chapters.
+When no chapter is missing, the program sets `Status` to `Completed`.
+The program writes that the run has no missing chapters.
+The program does not send a request.
+A file with no chapter plan is an error.
+A file whose `Step` differs from the config is an error.
+`clear-runs` deletes the file.
 
-- `Id`: integer key.
-- `RunKey`: required text. Unique. The UTC start time, compact, as in `20261026T160800Z`. The same value is the log folder name.
+Fields:
+
+- `RunKey`: required text. The UTC start time, compact, as in `20261026T160800Z`. The same value is the log folder name.
 - `Step`: required text.
 - `Books`: required text. Canonical book codes in list order, separated by a comma.
 - `Chapters`: required text. The config range, or the text `all`.
@@ -479,56 +491,18 @@ Columns:
 - `BaseUrl`: required text.
 - `Model`: required text.
 - `Status`: required text. The values are `Running`, `Completed`, and `Failed`.
+- `Topics`: the topic list. `label-topics` stores one object per topic. `label-is-israelites` stores an empty list.
+- `Plan`: one object per selected chapter.
 
-The database rejects a delete of a run that still has a chapter plan.
-The database rejects a delete of a run that still has a run result.
-The database rejects a delete of a run that a resolution names.
-A second run with the same `RunKey` is an error.
-That insert fails.
-The program does not send a request for the failed insert.
-The program does not change the row that already has that `RunKey`.
+Each topic has `Code`, `Title`, `Question`, and `SortOrder`.
+`SortOrder` starts at 1.
 
-### LabelRunChapter
-
-One row is one chapter the run will label.
-The program inserts every selected chapter before the first request.
-A chapter is missing while `Filled` is false.
-The program sets `Filled` in the same transaction that stores that chapter's tags.
+Each plan object has `Book`, `Chapter`, `SortOrder`, and `Filled`.
+`Book` is `BibleBook.Code`.
+`SortOrder` starts at 1 and follows the selected order.
+`Filled` starts false.
+The program sets `Filled` after the transaction that stores that chapter commits.
 A verse with no tags still belongs to a filled chapter.
-The program does not use an empty `LabelRunTag` set to decide that a chapter is missing.
-
-`ResumeRun` names one existing run.
-`0` does not resume.
-The program loads that run.
-The program does not read `Books`, `Chapters`, `Summary`, or `ImmediateContext` for that continuation.
-The program uses the current `Rpm`, `RetryDelaySeconds`, `BaseUrl`, and `Model`.
-The program writes `Rpm`, `BaseUrl`, and `Model` back onto the run.
-The program sends only the chapters whose `Filled` is false, in `SortOrder`.
-A chapter after chapter 1 uses the `ChapterContext` of the previous chapter number in that book.
-The program does not use a filled chapter that is not the previous chapter number.
-The program writes `Run {id} resumed.` and the count of remaining chapters.
-When no chapter is missing, the program sets `Status` to `Completed`.
-The program writes that the run has no missing chapters.
-The program does not send a request.
-A run with no chapter plan is an error.
-A missing run id is an error.
-A negative `ResumeRun` is an error.
-A run whose `Step` differs from the config is an error.
-
-Columns:
-
-- `Id`: integer key.
-- `LabelRunId`: required foreign key to `LabelRun`.
-- `BookId`: required foreign key to `BibleBook`.
-- `Chapter`: required integer. The chapter number.
-- `SortOrder`: required integer. It starts at 1 and follows the selected order.
-- `Filled`: required boolean. It starts false.
-- `SummarySoFar`: required text. Empty until the chapter is filled.
-- `ImmediateContext`: required text. Empty until the chapter is filled.
-
-The unique key is `LabelRunId`, then `SortOrder`.
-The unique key is `LabelRunId`, then `BookId`, then `Chapter`.
-The database rejects a delete of a book that a chapter plan names.
 
 ### ChapterContext
 
@@ -551,27 +525,13 @@ Columns:
 The unique key is `BookId`, then `Chapter`.
 The database rejects a delete of a book that a chapter context names.
 
-### LabelRunTag
+### Tags written during a run
 
-One row is one tag from one run on one verse.
 The program writes these rows only after the chapter check succeeds.
-One transaction holds the new `VerseTag` rows, the `VerseTagParent` rows, the `LabelRunTag` rows, and the real-tag update for that chapter.
+One transaction holds the new `VerseTag` rows, the `VerseTagParent` rows, and the real-tag update for that chapter.
 The program writes every selected verse of that chapter in that transaction.
 `TagIndex` follows the order of the `Tags` array from the model.
 `TagIndex` starts at 1.
-
-Columns:
-
-- `Id`: integer key.
-- `LabelRunId`: required foreign key to `LabelRun`.
-- `VerseId`: required foreign key to `BibleVerse`.
-- `VerseTagId`: required foreign key to `VerseTag`.
-- `TagIndex`: required integer.
-
-The unique key column order is `LabelRunId`, then `VerseId`, then `TagIndex`.
-The unique key column order for the tag is `LabelRunId`, then `VerseId`, then `VerseTagId`.
-Index `VerseId` on `LabelRunTag`.
-Index `VerseTagId` on `LabelRunTag`.
 
 The program creates a `VerseTag` when that `Name` and `Subclassifier` pair is absent.
 The program reuses that `VerseTag` when the pair is present.
@@ -588,72 +548,16 @@ That pair is an example. It is not a required merge.
 
 ### Real tags during a run
 
-The latest run for a verse is the run with the greatest `RunKey` among runs that have a `LabelRunTag` for that verse.
-`RunKey` sorts in time order.
-
-That chapter transaction updates the real tags for each verse in that chapter.
-
-- When a `VerseTagResolution` exists for the verse, the program does not change `VerseTagMapping`.
-- When no resolution exists, the program replaces `VerseTagMapping` for that verse with the tags from this run.
-- The replacement keeps the `TagIndex` order from this run.
-
-A later run still stores its own `LabelRunTag` rows when a resolution exists.
-That later run does not change the resolution.
-That later run does not change the real tags.
-
-### VerseTagResolution
-
-A human saves this row through a later program.
-This design does not define that program.
-The labeling program does not write this table.
-
-The row says that a human resolved the verse.
-The decision is run A or run B.
-The chosen run supplies the real tags.
-
-Columns:
-
-- `Id`: integer key.
-- `VerseId`: required foreign key to `BibleVerse`. Unique.
-- `RunAId`: required foreign key to `LabelRun`.
-- `RunBId`: required foreign key to `LabelRun`.
-- `ChosenRunId`: required foreign key to `LabelRun`.
-
-`RunAId` and `RunBId` are different runs.
-`ChosenRunId` is `RunAId` or `RunBId`.
-The database rejects any other combination.
-The save rejects a run that has no `LabelRunTag` for that verse.
-The save copies that chosen run's tags into `VerseTagMapping` for that verse.
-The copy keeps the chosen run's `TagIndex` order.
-The resolution row does not copy the tag names.
-A later edit to `LabelRunTag` does not change `VerseTagMapping`.
-
-### Conflicts
-
-A verse is in conflict when all of these are true:
-
-- No `VerseTagResolution` exists for the verse.
-- Two or more runs have `LabelRunTag` rows for the verse.
-- Those runs do not all use the same set of `VerseTagId` values.
-
-`TagIndex` is not part of that comparison.
-The same tag ids in a different order are not a conflict.
-Before a human saves a resolution, the real tags stay on the latest run.
-That remains true while the verse is in conflict.
-The labeling program does not insert a conflict row.
-A later program finds conflicts by this rule.
-
-EXAMPLE: run 1 tags a verse Israelite.
-Run 2 tags that verse Israelite and Egypt.
-The verse is in conflict.
-The real tags show run 2 until a human chooses run 1 or run 2.
-Those names are examples. They are not a required verse.
+That chapter transaction replaces `VerseTagMapping` for each verse in that chapter with the tags from this run.
+The replacement keeps the `TagIndex` order from this run.
+A later run that labels the same verse replaces those rows again.
+The program does not compare this run with an earlier run.
 
 ## Log folder
 
 The program writes each run under `out/verse-labeling/{step}/{run-id}/`.
 Git ignores the `out` folder.
-`{run-id}` is `LabelRun.RunKey`.
+`{run-id}` is `RunKey` in `current-run.json`.
 EXAMPLE: `20261026T160800Z`.
 That time is an example of the id shape.
 

@@ -9,30 +9,49 @@ sealed class IsraeliteLabeler(
 {
     public async Task RunAsync(RunSettings settings)
     {
-        LabelRun? run = null;
+        CurrentRun? run = null;
         SelectedChapter? current = null;
         try
         {
             List<SelectedChapter> chapters;
-            if (settings.ResumeRunId == 0)
+            var stored = settings.ForceNewRun ? null : CurrentRun.Read(config.AppConfigPath);
+            if (stored is null)
             {
                 chapters = (await SelectChaptersAsync(settings)).ToList();
-                run = await InsertRunAsync(settings, chapters);
-                Console.WriteLine($"Run {run.Id} started.");
+                run = CurrentRun.Begin(
+                    settings.Step,
+                    settings.ChaptersText,
+                    settings.Summary,
+                    settings.ImmediateContext,
+                    settings.Rpm,
+                    settings.BaseUrl,
+                    settings.Model,
+                    chapters,
+                    []);
+                run.Save(config.AppConfigPath);
+                Console.WriteLine($"Run {run.RunKey} started.");
             }
             else
             {
-                run = await OpenRunAsync(settings);
-                chapters = await MissingChaptersAsync(run);
+                if (!stored.Step.Equals(settings.Step, StringComparison.Ordinal))
+                    throw new LabelingException($"Run {stored.RunKey} is step '{stored.Step}'.");
+
+                run = stored;
+                run.Status = CurrentRun.StatusRunning;
+                run.Rpm = settings.Rpm;
+                run.BaseUrl = settings.BaseUrl;
+                run.Model = settings.Model;
+                run.Save(config.AppConfigPath);
+                chapters = await run.MissingChaptersAsync(database);
                 if (chapters.Count == 0)
                 {
-                    run.Status = LabelRun.StatusCompleted;
-                    await database.SaveChangesAsync();
-                    Console.WriteLine($"Run {run.Id} has no missing chapters.");
+                    run.Status = CurrentRun.StatusCompleted;
+                    run.Save(config.AppConfigPath);
+                    Console.WriteLine($"Run {run.RunKey} has no missing chapters.");
                     return;
                 }
 
-                Console.WriteLine($"Run {run.Id} resumed. {chapters.Count} chapters remain.");
+                Console.WriteLine($"Run {run.RunKey} resumed. {chapters.Count} chapters remain.");
             }
 
             var log = new RunLog(Path.Combine(
@@ -132,8 +151,8 @@ sealed class IsraeliteLabeler(
             }
 
             current = null;
-            run.Status = LabelRun.StatusCompleted;
-            await database.SaveChangesAsync();
+            run.Status = CurrentRun.StatusCompleted;
+            run.Save(config.AppConfigPath);
             Console.WriteLine("Run completed.");
         }
         catch (Exception ex)
@@ -442,63 +461,6 @@ sealed class IsraeliteLabeler(
         return selected;
     }
 
-    async Task<LabelRun> OpenRunAsync(RunSettings settings)
-    {
-        var run = await database.LabelRuns.FirstOrDefaultAsync(item => item.Id == settings.ResumeRunId);
-        if (run is null)
-            throw new LabelingException($"Run {settings.ResumeRunId} does not exist.");
-
-        if (!run.Step.Equals(settings.Step, StringComparison.Ordinal))
-            throw new LabelingException($"Run {run.Id} is step '{run.Step}'.");
-
-        database.LabelRuns.Attach(run);
-        run.Status = LabelRun.StatusRunning;
-        run.Rpm = settings.Rpm;
-        run.BaseUrl = settings.BaseUrl;
-        run.Model = settings.Model;
-        await database.SaveChangesAsync();
-        return run;
-    }
-
-    async Task<List<SelectedChapter>> MissingChaptersAsync(LabelRun run)
-    {
-        var plans = await database.LabelRunChapters
-            .Where(row => row.LabelRunId == run.Id)
-            .OrderBy(row => row.SortOrder)
-            .ToListAsync();
-        if (plans.Count == 0)
-            throw new LabelingException($"Run {run.Id} has no chapter plan.");
-
-        var pending = plans.Where(row => !row.Filled).ToList();
-        if (pending.Count == 0)
-            return [];
-
-        var books = await database.BibleBooks.ToDictionaryAsync(book => book.Id);
-        var firstOrder = plans[0].SortOrder;
-        var selected = new List<SelectedChapter>();
-        foreach (var plan in pending)
-        {
-            if (!books.TryGetValue(plan.BookId, out var book))
-                throw new LabelingException($"Run {run.Id} names a missing book.");
-
-            var verses = await database.BibleVerses
-                .Where(verse => verse.BookId == plan.BookId && verse.Chapter == plan.Chapter)
-                .OrderBy(verse => verse.VerseNumber)
-                .ToListAsync();
-            if (verses.Count == 0)
-                throw new LabelingException($"Chapter {plan.Chapter} is not in {book.Code}.");
-
-            selected.Add(new SelectedChapter(
-                book,
-                plan.Chapter,
-                verses,
-                plan.SortOrder,
-                plan.SortOrder == firstOrder));
-        }
-
-        return selected;
-    }
-
     static List<int> ChapterNumbers(string bookCode, List<int> stored, ChapterRange? range)
     {
         if (range is null)
@@ -520,58 +482,6 @@ sealed class IsraeliteLabeler(
         }
 
         return numbers;
-    }
-
-    async Task<LabelRun> InsertRunAsync(RunSettings settings, IReadOnlyList<SelectedChapter> chapters)
-    {
-        var run = new LabelRun
-        {
-            RunKey = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture),
-            Step = settings.Step,
-            Books = string.Join(',', chapters.Select(chapter => chapter.Book.Code).Distinct()),
-            Chapters = settings.ChaptersText,
-            Summary = settings.Summary,
-            ImmediateContext = settings.ImmediateContext,
-            Rpm = settings.Rpm,
-            BaseUrl = settings.BaseUrl,
-            Model = settings.Model,
-            Status = LabelRun.StatusRunning,
-        };
-
-        await using var transaction = await database.Database.BeginTransactionAsync();
-        try
-        {
-            database.LabelRuns.Add(run);
-            await database.SaveChangesAsync();
-            var order = 1;
-            foreach (var chapter in chapters)
-            {
-                database.LabelRunChapters.Add(new LabelRunChapter
-                {
-                    LabelRunId = run.Id,
-                    BookId = chapter.Book.Id,
-                    Chapter = chapter.Chapter,
-                    SortOrder = order,
-                });
-                order++;
-            }
-
-            await database.SaveChangesAsync();
-            await transaction.CommitAsync();
-        }
-        catch (DbUpdateException ex)
-        {
-            database.Entry(run).State = EntityState.Detached;
-            run.Id = 0;
-            var detail = ex.InnerException?.Message ?? ex.Message;
-            if (detail.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
-                throw new LabelingException("A run with this RunKey already exists.");
-
-            throw new LabelingException("The database write failed: " + detail);
-        }
-
-        DetachExceptRun();
-        return run;
     }
 
     async Task<StoredTags> LoadNamedTagsAsync(string[] names)
@@ -713,7 +623,7 @@ sealed class IsraeliteLabeler(
         public Dictionary<int, List<int>> ParentsByChild { get; } = [];
     }
 
-    async Task SaveChapterAsync(LabelRun run, SelectedChapter chapter, ChapterOutput output)
+    async Task SaveChapterAsync(CurrentRun run, SelectedChapter chapter, ChapterOutput output)
     {
         await using var transaction = await database.Database.BeginTransactionAsync();
         try
@@ -770,18 +680,9 @@ sealed class IsraeliteLabeler(
             }
 
             var verseIds = chapter.Verses.Select(verse => verse.Id).ToArray();
-            var resolved = await database.VerseTagResolutions
-                .Where(resolution => verseIds.Contains(resolution.VerseId))
-                .Select(resolution => resolution.VerseId)
-                .ToListAsync();
-            var resolvedIds = resolved.ToHashSet();
-            var replaceIds = verseIds.Where(id => !resolvedIds.Contains(id)).ToArray();
-            if (replaceIds.Length > 0)
-            {
-                await database.VerseTagMappings
-                    .Where(mapping => replaceIds.Contains(mapping.VerseId))
-                    .ExecuteDeleteAsync();
-            }
+            await database.VerseTagMappings
+                .Where(mapping => verseIds.Contains(mapping.VerseId))
+                .ExecuteDeleteAsync();
 
             foreach (var verse in chapter.Verses)
             {
@@ -797,40 +698,24 @@ sealed class IsraeliteLabeler(
                     if (!seenTags.Add(tag.Id))
                         continue;
 
-                    database.LabelRunTags.Add(new LabelRunTag
+                    database.VerseTagMappings.Add(new VerseTagMapping
                     {
-                        LabelRunId = run.Id,
                         VerseId = verse.Id,
                         VerseTagId = tag.Id,
                         TagIndex = tagIndex,
                     });
 
-                    if (!resolvedIds.Contains(verse.Id))
-                    {
-                        database.VerseTagMappings.Add(new VerseTagMapping
-                        {
-                            VerseId = verse.Id,
-                            VerseTagId = tag.Id,
-                            TagIndex = tagIndex,
-                        });
-                    }
-
                     tagIndex++;
                 }
             }
 
-            var plan = await database.LabelRunChapters
-                .Where(row => row.LabelRunId == run.Id && row.BookId == chapter.Book.Id && row.Chapter == chapter.Chapter)
-                .FirstAsync();
-            database.LabelRunChapters.Attach(plan);
-            plan.Filled = true;
-            plan.SummarySoFar = output.SummarySoFar!;
-            plan.ImmediateContext = output.ImmediateContext!;
             await SaveChapterContextAsync(chapter, output.SummarySoFar!, output.ImmediateContext!);
 
             await database.SaveChangesAsync();
             await transaction.CommitAsync();
             DetachExceptRun();
+            run.MarkFilled(chapter.Book.Code, chapter.Chapter);
+            run.Save(config.AppConfigPath);
         }
         catch
         {
@@ -863,7 +748,7 @@ sealed class IsraeliteLabeler(
 
     async Task<(string Summary, string Immediate)> ContextForAsync(
         SelectedChapter chapter,
-        LabelRun run,
+        CurrentRun run,
         string? bookCode,
         int carriedChapter,
         string? carriedSummary,
@@ -895,37 +780,28 @@ sealed class IsraeliteLabeler(
     static bool HasWords(string? text) =>
         text?.Any(char.IsLetterOrDigit) == true;
 
-    async Task MarkFailedAsync(LabelRun? run)
+    Task MarkFailedAsync(CurrentRun? run)
     {
-        if (run is not { Id: > 0 })
-            return;
+        if (run is null || string.IsNullOrWhiteSpace(run.RunKey))
+            return Task.CompletedTask;
 
         try
         {
-            DetachExceptRun();
-            if (database.Entry(run).State == EntityState.Detached)
-                database.Attach(run);
-
-            var entry = database.Entry(run);
-            entry.Property(item => item.Status).CurrentValue = LabelRun.StatusFailed;
-            entry.Property(item => item.Status).IsModified = true;
-            await database.SaveChangesAsync();
+            run.Status = CurrentRun.StatusFailed;
+            run.Save(config.AppConfigPath);
         }
         catch
         {
             // The original error still exits the process.
         }
+
+        return Task.CompletedTask;
     }
 
     void DetachExceptRun()
     {
         foreach (var entry in database.ChangeTracker.Entries().ToList())
-        {
-            if (entry.Entity is LabelRun)
-                continue;
-
             entry.State = EntityState.Detached;
-        }
     }
 
     string Redact(string message) =>

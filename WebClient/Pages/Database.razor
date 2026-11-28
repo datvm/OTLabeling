@@ -1,0 +1,135 @@
+@page "/"
+@inject DatabaseCatalog Databases
+@implements IDisposable
+
+<PageTitle>Database</PageTitle>
+
+@if (!ready)
+{
+    <p class="status-line" role="status">
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Checking the database...
+    </p>
+}
+else
+{
+    <header class="page-head">
+        <h1>Database</h1>
+        @if (Databases.IsOpen && Databases.UpdateAvailable)
+        {
+            <p class="page-lead">The catalog has a newer version. The database in this browser stays in use until you replace it.</p>
+        }
+        else if (Databases.IsOpen && Databases.Remote is not null && Databases.Local is not null && Databases.Remote.Version == Databases.Local.Version)
+        {
+            <p class="measure">This browser has the catalog version.</p>
+        }
+        else if (Databases.IsOpen && Databases.Remote is not null && Databases.Local is not null && Databases.Remote.Version < Databases.Local.Version)
+        {
+            <p class="measure">The catalog version is older than the copy in this browser.</p>
+        }
+    </header>
+
+    @if (Databases.LocalError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@(Databases.LocalError)</div>
+    }
+    @if (actionError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@(actionError)</div>
+    }
+
+    @if (Databases.IsBusy && Databases.TotalBytes > 0)
+    {
+        <div class="download-progress">
+            <div class="progress" role="progressbar" aria-valuenow="@(Databases.Percent)" aria-valuemin="0" aria-valuemax="100" aria-valuetext="@($"{Databases.Percent}%")">
+                <div class="progress-bar" style="@($"width: {Databases.Percent}%")"></div>
+            </div>
+            <span class="tally">@(Databases.Percent)%</span>
+        </div>
+    }
+
+    <div class="page-actions">
+        @if (!Databases.IsOpen && Databases.Remote is not null)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(Databases.IsBusy)" @onclick="@(DownloadAsync)">Download</button>
+        }
+        @if (Databases.UpdateAvailable)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(Databases.IsBusy)" @onclick="@(DownloadAsync)">Replace</button>
+        }
+        @if (Databases.IsOpen || Databases.LocalError is not null)
+        {
+            <button type="button" class="btn btn-outline-danger" disabled="@(Databases.IsBusy)" @onclick="@(RemoveAsync)">Remove</button>
+        }
+    </div>
+
+    <div class="catalog-compare">
+        <section>
+            <h2>This browser</h2>
+            @if (Databases.Local is null)
+            {
+                <p class="status-line">No database is stored in this browser.</p>
+            }
+            else
+            {
+                <dl class="fact-list">
+                    <dt>Version</dt>
+                    <dd>@(Databases.Local.Version)</dd>
+                    @if (HasPublished(Databases.Local))
+                    {
+                        <dt>Published</dt>
+                        <dd>@(WhenText(Databases.Local.PublishedAt))</dd>
+                    }
+                    @if (Databases.Local.Bytes > 0)
+                    {
+                        <dt>Size</dt>
+                        <dd>@(SizeText(Databases.Local.Bytes))</dd>
+                    }
+                    @if (HasNotes(Databases.Local))
+                    {
+                        <dt class="fact-label">Change notes</dt>
+                        <dd class="fact-wide">@(Databases.Local.Notes)</dd>
+                    }
+                </dl>
+            }
+        </section>
+        <section>
+            <h2>Catalog</h2>
+            @if (!Databases.RemoteChecked)
+            {
+                <p class="status-line" role="status">
+                    <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Checking the catalog...
+                </p>
+            }
+            else if (Databases.RemoteError is not null)
+            {
+                <div class="alert alert-danger mb-0" role="alert">@(Databases.RemoteError)</div>
+            }
+            else if (Databases.Remote is null)
+            {
+                <p class="status-line">No catalog manifest is available.</p>
+            }
+            else
+            {
+                <dl class="fact-list">
+                    <dt>Version</dt>
+                    <dd>@(Databases.Remote.Version)</dd>
+                    @if (HasPublished(Databases.Remote))
+                    {
+                        <dt>Published</dt>
+                        <dd>@(WhenText(Databases.Remote.PublishedAt))</dd>
+                    }
+                    @if (Databases.Remote.Bytes > 0)
+                    {
+                        <dt>Size</dt>
+                        <dd>@(SizeText(Databases.Remote.Bytes))</dd>
+                    }
+                    @if (HasNotes(Databases.Remote))
+                    {
+                        <dt class="fact-label">Change notes</dt>
+                        <dd class="fact-wide">@(Databases.Remote.Notes)</dd>
+                    }
+                </dl>
+            }
+        </section>
+    </div>
+}

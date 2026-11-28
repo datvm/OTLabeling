@@ -34,12 +34,21 @@ static class ClearRuns
 
         await transaction.CommitAsync();
 
-        var runs = counts.GetValueOrDefault("LabelRuns");
         var tags = counts.GetValueOrDefault("VerseTags");
-        if (runs == 0 && tags == 0)
-            Console.WriteLine("There were no label runs to clear.");
+        if (tags == 0)
+            Console.WriteLine("There were no verse tags to clear.");
         else
-            Console.WriteLine($"Cleared {runs} label runs and {tags} verse tags.");
+            Console.WriteLine($"Cleared {tags} verse tags.");
+
+        if (CurrentRun.Exists(config.AppConfigPath))
+        {
+            CurrentRun.Delete(config.AppConfigPath);
+            Console.WriteLine("Cleared the current run.");
+        }
+        else
+        {
+            Console.WriteLine("There was no current run to clear.");
+        }
 
         var logs = Path.Combine(config.AppConfigPath, "out", "verse-labeling");
         if (!Directory.Exists(logs))

@@ -5,7 +5,7 @@
 namespace Common.Migrations
 {
     /// <inheritdoc />
-    public partial class ReinitializedMigrations : Migration
+    public partial class Initial : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
@@ -52,25 +52,20 @@ namespace Common.Migrations
                 });
 
             migrationBuilder.CreateTable(
-                name: "LabelRuns",
+                name: "Topics",
                 columns: table => new
                 {
                     Id = table.Column<int>(type: "INTEGER", nullable: false)
                         .Annotation("Sqlite:Autoincrement", true),
-                    RunKey = table.Column<string>(type: "TEXT", nullable: false),
-                    Step = table.Column<string>(type: "TEXT", nullable: false),
-                    Books = table.Column<string>(type: "TEXT", nullable: false),
-                    Chapters = table.Column<string>(type: "TEXT", nullable: false),
-                    Summary = table.Column<string>(type: "TEXT", nullable: false),
-                    ImmediateContext = table.Column<string>(type: "TEXT", nullable: false),
-                    Rpm = table.Column<int>(type: "INTEGER", nullable: false),
-                    BaseUrl = table.Column<string>(type: "TEXT", nullable: false),
-                    Model = table.Column<string>(type: "TEXT", nullable: false),
-                    Status = table.Column<string>(type: "TEXT", nullable: false)
+                    Code = table.Column<string>(type: "TEXT", nullable: false, collation: "NOCASE"),
+                    Title = table.Column<string>(type: "TEXT", nullable: false),
+                    Question = table.Column<string>(type: "TEXT", nullable: false),
+                    Note = table.Column<string>(type: "TEXT", nullable: false, defaultValue: ""),
+                    Kind = table.Column<string>(type: "TEXT", nullable: false, defaultValue: "Noul")
                 },
                 constraints: table =>
                 {
-                    table.PrimaryKey("PK_LabelRuns", x => x.Id);
+                    table.PrimaryKey("PK_Topics", x => x.Id);
                 });
 
             migrationBuilder.CreateTable(
@@ -108,6 +103,28 @@ namespace Common.Migrations
                         principalTable: "BibleBooks",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "ChapterContexts",
+                columns: table => new
+                {
+                    Id = table.Column<int>(type: "INTEGER", nullable: false)
+                        .Annotation("Sqlite:Autoincrement", true),
+                    BookId = table.Column<int>(type: "INTEGER", nullable: false),
+                    Chapter = table.Column<int>(type: "INTEGER", nullable: false),
+                    SummarySoFar = table.Column<string>(type: "TEXT", nullable: false, defaultValue: ""),
+                    ImmediateContext = table.Column<string>(type: "TEXT", nullable: false, defaultValue: "")
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_ChapterContexts", x => x.Id);
+                    table.ForeignKey(
+                        name: "FK_ChapterContexts_BibleBooks_BookId",
+                        column: x => x.BookId,
+                        principalTable: "BibleBooks",
+                        principalColumn: "Id",
+                        onDelete: ReferentialAction.Restrict);
                 });
 
             migrationBuilder.CreateTable(
@@ -164,6 +181,27 @@ namespace Common.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "TopicOptions",
+                columns: table => new
+                {
+                    Id = table.Column<int>(type: "INTEGER", nullable: false)
+                        .Annotation("Sqlite:Autoincrement", true),
+                    TopicId = table.Column<int>(type: "INTEGER", nullable: false),
+                    SortOrder = table.Column<int>(type: "INTEGER", nullable: false),
+                    Text = table.Column<string>(type: "TEXT", nullable: false, collation: "NOCASE")
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_TopicOptions", x => x.Id);
+                    table.ForeignKey(
+                        name: "FK_TopicOptions_Topics_TopicId",
+                        column: x => x.TopicId,
+                        principalTable: "Topics",
+                        principalColumn: "Id",
+                        onDelete: ReferentialAction.Restrict);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "VerseTagParents",
                 columns: table => new
                 {
@@ -184,40 +222,6 @@ namespace Common.Migrations
                     table.ForeignKey(
                         name: "FK_VerseTagParents_VerseTags_TagId",
                         column: x => x.TagId,
-                        principalTable: "VerseTags",
-                        principalColumn: "Id",
-                        onDelete: ReferentialAction.Restrict);
-                });
-
-            migrationBuilder.CreateTable(
-                name: "LabelRunTags",
-                columns: table => new
-                {
-                    Id = table.Column<int>(type: "INTEGER", nullable: false)
-                        .Annotation("Sqlite:Autoincrement", true),
-                    LabelRunId = table.Column<int>(type: "INTEGER", nullable: false),
-                    VerseId = table.Column<int>(type: "INTEGER", nullable: false),
-                    VerseTagId = table.Column<int>(type: "INTEGER", nullable: false),
-                    TagIndex = table.Column<int>(type: "INTEGER", nullable: false)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_LabelRunTags", x => x.Id);
-                    table.ForeignKey(
-                        name: "FK_LabelRunTags_BibleVerses_VerseId",
-                        column: x => x.VerseId,
-                        principalTable: "BibleVerses",
-                        principalColumn: "Id",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_LabelRunTags_LabelRuns_LabelRunId",
-                        column: x => x.LabelRunId,
-                        principalTable: "LabelRuns",
-                        principalColumn: "Id",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_LabelRunTags_VerseTags_VerseTagId",
-                        column: x => x.VerseTagId,
                         principalTable: "VerseTags",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
@@ -251,42 +255,35 @@ namespace Common.Migrations
                 });
 
             migrationBuilder.CreateTable(
-                name: "VerseTagResolutions",
+                name: "VerseTopicAnswers",
                 columns: table => new
                 {
                     Id = table.Column<int>(type: "INTEGER", nullable: false)
                         .Annotation("Sqlite:Autoincrement", true),
                     VerseId = table.Column<int>(type: "INTEGER", nullable: false),
-                    RunAId = table.Column<int>(type: "INTEGER", nullable: false),
-                    RunBId = table.Column<int>(type: "INTEGER", nullable: false),
-                    ChosenRunId = table.Column<int>(type: "INTEGER", nullable: false)
+                    TopicId = table.Column<int>(type: "INTEGER", nullable: false),
+                    OptionId = table.Column<int>(type: "INTEGER", nullable: true),
+                    Probability = table.Column<decimal>(type: "TEXT", nullable: false)
                 },
                 constraints: table =>
                 {
-                    table.PrimaryKey("PK_VerseTagResolutions", x => x.Id);
-                    table.CheckConstraint("CK_VerseTagResolution_Choice", "[RunAId] <> [RunBId] AND ([ChosenRunId] = [RunAId] OR [ChosenRunId] = [RunBId])");
+                    table.PrimaryKey("PK_VerseTopicAnswers", x => x.Id);
                     table.ForeignKey(
-                        name: "FK_VerseTagResolutions_BibleVerses_VerseId",
+                        name: "FK_VerseTopicAnswers_BibleVerses_VerseId",
                         column: x => x.VerseId,
                         principalTable: "BibleVerses",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_VerseTagResolutions_LabelRuns_ChosenRunId",
-                        column: x => x.ChosenRunId,
-                        principalTable: "LabelRuns",
+                        name: "FK_VerseTopicAnswers_TopicOptions_OptionId",
+                        column: x => x.OptionId,
+                        principalTable: "TopicOptions",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_VerseTagResolutions_LabelRuns_RunAId",
-                        column: x => x.RunAId,
-                        principalTable: "LabelRuns",
-                        principalColumn: "Id",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_VerseTagResolutions_LabelRuns_RunBId",
-                        column: x => x.RunBId,
-                        principalTable: "LabelRuns",
+                        name: "FK_VerseTopicAnswers_Topics_TopicId",
+                        column: x => x.TopicId,
+                        principalTable: "Topics",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 });
@@ -356,32 +353,28 @@ namespace Common.Migrations
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_LabelRuns_RunKey",
-                table: "LabelRuns",
-                column: "RunKey",
+                name: "IX_ChapterContexts_BookId_Chapter",
+                table: "ChapterContexts",
+                columns: new[] { "BookId", "Chapter" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_LabelRunTags_LabelRunId_VerseId_TagIndex",
-                table: "LabelRunTags",
-                columns: new[] { "LabelRunId", "VerseId", "TagIndex" },
+                name: "IX_TopicOptions_TopicId_SortOrder",
+                table: "TopicOptions",
+                columns: new[] { "TopicId", "SortOrder" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_LabelRunTags_LabelRunId_VerseId_VerseTagId",
-                table: "LabelRunTags",
-                columns: new[] { "LabelRunId", "VerseId", "VerseTagId" },
+                name: "IX_TopicOptions_TopicId_Text",
+                table: "TopicOptions",
+                columns: new[] { "TopicId", "Text" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_LabelRunTags_VerseId",
-                table: "LabelRunTags",
-                column: "VerseId");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_LabelRunTags_VerseTagId",
-                table: "LabelRunTags",
-                column: "VerseTagId");
+                name: "IX_Topics_Code",
+                table: "Topics",
+                column: "Code",
+                unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "IX_VerseTagMappings_VerseId_TagIndex",
@@ -396,9 +389,9 @@ namespace Common.Migrations
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_VerseTagMappings_VerseTagId",
+                name: "IX_VerseTagMappings_VerseTagId_VerseId",
                 table: "VerseTagMappings",
-                column: "VerseTagId");
+                columns: new[] { "VerseTagId", "VerseId" });
 
             migrationBuilder.CreateIndex(
                 name: "IX_VerseTagParents_ParentTagId",
@@ -412,31 +405,45 @@ namespace Common.Migrations
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_VerseTagResolutions_ChosenRunId",
-                table: "VerseTagResolutions",
-                column: "ChosenRunId");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_VerseTagResolutions_RunAId",
-                table: "VerseTagResolutions",
-                column: "RunAId");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_VerseTagResolutions_RunBId",
-                table: "VerseTagResolutions",
-                column: "RunBId");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_VerseTagResolutions_VerseId",
-                table: "VerseTagResolutions",
-                column: "VerseId",
-                unique: true);
-
-            migrationBuilder.CreateIndex(
                 name: "IX_VerseTags_Name_Subclassifier",
                 table: "VerseTags",
                 columns: new[] { "Name", "Subclassifier" },
                 unique: true);
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_OptionId",
+                table: "VerseTopicAnswers",
+                column: "OptionId");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_TopicId_OptionId_Probability",
+                table: "VerseTopicAnswers",
+                columns: new[] { "TopicId", "OptionId", "Probability" });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_TopicId_Probability_Noul",
+                table: "VerseTopicAnswers",
+                columns: new[] { "TopicId", "Probability" },
+                filter: "\"OptionId\" IS NULL");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_VerseId_TopicId",
+                table: "VerseTopicAnswers",
+                columns: new[] { "VerseId", "TopicId" });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_VerseId_TopicId_Noul",
+                table: "VerseTopicAnswers",
+                columns: new[] { "VerseId", "TopicId" },
+                unique: true,
+                filter: "\"OptionId\" IS NULL");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_VerseTopicAnswers_VerseId_TopicId_OptionId",
+                table: "VerseTopicAnswers",
+                columns: new[] { "VerseId", "TopicId", "OptionId" },
+                unique: true,
+                filter: "\"OptionId\" IS NOT NULL");
         }
 
         /// <inheritdoc />
@@ -449,7 +456,7 @@ namespace Common.Migrations
                 name: "BookOrderItems");
 
             migrationBuilder.DropTable(
-                name: "LabelRunTags");
+                name: "ChapterContexts");
 
             migrationBuilder.DropTable(
                 name: "VerseTagMappings");
@@ -458,7 +465,7 @@ namespace Common.Migrations
                 name: "VerseTagParents");
 
             migrationBuilder.DropTable(
-                name: "VerseTagResolutions");
+                name: "VerseTopicAnswers");
 
             migrationBuilder.DropTable(
                 name: "BookLabels");
@@ -473,10 +480,13 @@ namespace Common.Migrations
                 name: "BibleVerses");
 
             migrationBuilder.DropTable(
-                name: "LabelRuns");
+                name: "TopicOptions");
 
             migrationBuilder.DropTable(
                 name: "BibleBooks");
+
+            migrationBuilder.DropTable(
+                name: "Topics");
         }
     }
 }

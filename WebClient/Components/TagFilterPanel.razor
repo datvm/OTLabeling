@@ -1,16 +1,19 @@
 <div class="card mb-4">
     <div class="card-body">
         <div class="d-flex justify-content-between align-items-center mb-3">
-            <h2 class="h5 mb-0">Filter</h2>
+            <h2>Filter</h2>
             @if (Selection.HasAnyFilter)
             {
                 <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="OnCleared">Clear</button>
             }
         </div>
 
-        <label class="form-label" for="tag-keyword">Keyword</label>
-        <input id="tag-keyword" class="form-control mb-3" autocomplete="off" placeholder="Tag name"
-               @bind="@(Selection.Keyword)" @bind:event="oninput" @bind:after="OnKeyword" />
+        @if (ShowKeyword)
+        {
+            <label class="form-label" for="tag-keyword">Keyword</label>
+            <input id="tag-keyword" class="form-control mb-3" autocomplete="off" placeholder="Tag name"
+                   @bind="@(Selection.Keyword)" @bind:event="oninput" @bind:after="OnKeyword" />
+        }
 
         <div class="mb-3">
             <div class="form-label">Books</div>
@@ -43,7 +46,7 @@
 
                         var bookIds = rows.Select(book => book.Id).ToList();
                         <div class="@($"d-flex align-items-center gap-3 {(testamentIndex == 0 ? "mt-0" : "mt-3")} mb-2")">
-                            <h3 class="h6 mb-0">@(testament)</h3>
+                            <h3>@(testament)</h3>
                             <div class="form-check mb-0">
                                 <input class="form-check-input" type="checkbox" id="@($"filter-testament-{testamentIndex}")"
                                        aria-label="@($"Select all {testament} books")"
@@ -102,7 +105,7 @@
         }
         <input id="tag-add" class="form-control" autocomplete="off" placeholder="Add a tag, such as Isaac"
                @bind="@(Selection.TagQuery)" @bind:event="oninput" @bind:after="OnTagQuery" @onkeydown="OnTagKeyDown" />
-        <div class="form-text">@(Selection.MatchAnyTag ? "Any selected tag may be on the verse." : "Every selected tag must be on the verse.") A tag stays when it shares those verses. The number is the count of those verses.</div>
+        <div class="form-text">@(TagHint())</div>
         @if (Selection.Suggestions.Count > 0)
         {
             <div class="list-group mt-2">
@@ -111,7 +114,10 @@
                     <button type="button" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2 text-start"
                             @onclick="@(() => PickTag(tag.Id))">
                         <span>@(Catalog.Index.PathOf(tag.Id))</span>
-                        <span class="badge text-bg-secondary">@(tag.VerseCount)</span>
+                        @if (tag.CountKnown)
+                        {
+                            <span class="tally">@(tag.VerseCount.ToString(System.Globalization.CultureInfo.InvariantCulture)) verses</span>
+                        }
                     </button>
                 }
             </div>
@@ -130,7 +136,7 @@
                             <button type="button" class="btn btn-outline-secondary btn-sm"
                                     aria-label="@($"Remove {topic.Title}")"
                                     @onclick="@(() => RemoveTopic(topicCode))">
-                                @(topic.Title): @(TopicChoice(topic.Code))
+                                @(topic.Title): @(TopicChoiceLabel(topic))
                                 <span aria-hidden="true">×</span>
                             </button>
                         }
@@ -142,25 +148,147 @@
                 @if (Selection.TopicsOpen)
                 {
                     <div id="filter-topics" class="filter-scroll border rounded mt-2 p-2">
-                        <div class="form-text mb-2">Yes or No keeps verses with that answer. None leaves the topic out. Each chosen topic must match.</div>
+                        <div class="form-text mb-2">@(TopicHelp())</div>
                         @foreach (var topic in Topics.Topics)
                         {
                             var topicCode = topic.Code;
                             var topicId = topic.Id;
                             <div class="mb-2">
-                                <div>@(topic.Title)</div>
-                                <div class="d-flex gap-3">
-                                    @foreach (var choice in TopicChoices)
+                                @if (TopicSlider)
+                                {
+                                    @if ((topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice) && topic.Options.Count == 0)
                                     {
-                                        var selected = choice;
-                                        <div class="form-check mb-0">
-                                            <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-{selected}")"
-                                                   checked="@(TopicChoice(topicCode) == selected)"
-                                                   @onchange="@(() => SetTopic(topicCode, selected))" />
-                                            <label class="form-check-label" for="@($"topic-filter-{topicId}-{selected}")">@(selected)</label>
+                                        <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
+                                        <div class="text-secondary">No options</div>
+                                    }
+                                    else if (topic.Kind == TopicKinds.Noul || topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice)
+                                    {
+                                        <div class="d-flex justify-content-between align-items-baseline gap-2">
+                                            <label class="form-label mb-0" for="@($"topic-slider-{topicId}")">@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></label>
+                                            <span class="text-end">@(SliderReadout(topic))</span>
+                                        </div>
+                                        @if (topic.Kind == TopicKinds.Noul)
+                                        {
+                                            <input id="@($"topic-slider-{topicId}")" class="form-range" type="range" min="0" max="1" step="0.01"
+                                                   value="@(NoulSliderValue(topicCode))"
+                                                   aria-valuetext="@(SliderReadout(topic))"
+                                                   @oninput="@((ChangeEventArgs change) => SlideNoul(topicCode, change))" />
+                                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "No"))" aria-pressed="@(TopicChoice(topicCode) == "No")" @onclick="@(() => SetNoul(topicCode, "No"))">No</button>
+                                                @if (IncludeAmbiguous)
+                                                {
+                                                    <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "Ambiguous"))" aria-pressed="@(TopicChoice(topicCode) == "Ambiguous")" @onclick="@(() => SetNoul(topicCode, "Ambiguous"))">Ambiguous</button>
+                                                }
+                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "Yes"))" aria-pressed="@(TopicChoice(topicCode) == "Yes")" @onclick="@(() => SetNoul(topicCode, "Yes"))">Yes</button>
+                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "None"))" aria-pressed="@(TopicChoice(topicCode) == "None")" @onclick="@(() => SetNoul(topicCode, "None"))">None</button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <input id="@($"topic-slider-{topicId}")" class="form-range" type="range" step="1"
+                                                   min="@(LevelMin(topic))" max="@(LevelMax(topic))"
+                                                   value="@(LevelValue(topic))"
+                                                   aria-valuetext="@(SliderReadout(topic))"
+                                                   @oninput="@((ChangeEventArgs change) => SlideLevel(topic, change))" />
+                                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                                @for (var index = 0; index < topic.Options.Count; index++)
+                                                {
+                                                    var optionIndex = index;
+                                                    var selected = topic.Options[optionIndex].Text;
+                                                    <button type="button" class="@(ValueButtonClass(SelectedOption(topic) == selected))" aria-pressed="@(SelectedOption(topic) == selected)" @onclick="@(() => SetOption(topic, selected))">@(OptionLabel(topic, optionIndex))</button>
+                                                }
+                                                <button type="button" class="@(ValueButtonClass(SelectedOption(topic) == "None"))" aria-pressed="@(SelectedOption(topic) == "None")" @onclick="@(() => SetOption(topic, "None"))">None</button>
+                                            </div>
+                                            @if (SelectedOption(topic) != "None")
+                                            {
+                                                <div class="d-flex flex-wrap align-items-end gap-3 mt-2">
+                                                    <div>
+                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-min")">At least</label>
+                                                        <input id="@($"topic-filter-{topicId}-min")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
+                                                               value="@(ProbabilityBound(topic, true))"
+                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, true, change))" />
+                                                    </div>
+                                                    <div>
+                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-max")">At most</label>
+                                                        <input id="@($"topic-filter-{topicId}-max")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
+                                                               value="@(ProbabilityBound(topic, false))"
+                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, false, change))" />
+                                                    </div>
+                                                </div>
+                                            }
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
+                                    }
+                                }
+                                else
+                                {
+                                    <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
+                                    @if (topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice)
+                                    {
+                                        @if (topic.Options.Count == 0)
+                                        {
+                                            <div class="text-secondary">No options</div>
+                                        }
+                                        else
+                                        {
+                                            <div class="d-flex flex-wrap gap-3">
+                                                @for (var index = 0; index < topic.Options.Count; index++)
+                                                {
+                                                    var optionIndex = index;
+                                                    var selected = topic.Options[optionIndex].Text;
+                                                    var optionLabel = OptionLabel(topic, optionIndex);
+                                                    <div class="form-check mb-0">
+                                                        <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-o{optionIndex}")"
+                                                               checked="@(SelectedOption(topic) == selected)"
+                                                               @onchange="@(() => SetOption(topic, selected))" />
+                                                        <label class="form-check-label" for="@($"topic-filter-{topicId}-o{optionIndex}")">@(optionLabel)</label>
+                                                    </div>
+                                                }
+                                                <div class="form-check mb-0">
+                                                    <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-none")"
+                                                           checked="@(SelectedOption(topic) == "None")"
+                                                           @onchange="@(() => SetOption(topic, "None"))" />
+                                                    <label class="form-check-label" for="@($"topic-filter-{topicId}-none")">None</label>
+                                                </div>
+                                            </div>
+                                            @if (SelectedOption(topic) != "None")
+                                            {
+                                                <div class="d-flex flex-wrap align-items-end gap-3 mt-2">
+                                                    <div>
+                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-min")">At least</label>
+                                                        <input id="@($"topic-filter-{topicId}-min")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
+                                                               value="@(ProbabilityBound(topic, true))"
+                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, true, change))" />
+                                                    </div>
+                                                    <div>
+                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-max")">At most</label>
+                                                        <input id="@($"topic-filter-{topicId}-max")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
+                                                               value="@(ProbabilityBound(topic, false))"
+                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, false, change))" />
+                                                    </div>
+                                                </div>
+                                            }
+                                        }
+                                    }
+                                    else if (topic.Kind == TopicKinds.Noul)
+                                    {
+                                        <div class="d-flex gap-3">
+                                            @foreach (var choice in TopicChoices)
+                                            {
+                                                var selected = choice;
+                                                <div class="form-check mb-0">
+                                                    <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-{selected}")"
+                                                           checked="@(TopicChoice(topicCode) == selected)"
+                                                           @onchange="@(() => SetTopic(topicCode, selected))" />
+                                                    <label class="form-check-label" for="@($"topic-filter-{topicId}-{selected}")">@(selected)</label>
+                                                </div>
+                                            }
                                         </div>
                                     }
-                                </div>
+                                }
                             </div>
                         }
                     </div>
@@ -169,127 +297,3 @@
         }
     </div>
 </div>
-
-@code {
-    static readonly string[] Testaments = [BibleBookRow.OldTestament, BibleBookRow.NewTestament];
-    static readonly string[] TopicChoices = ["Yes", "No", "None"];
-
-    [Parameter, EditorRequired]
-    public TagFilterSelection Selection { get; set; } = null!;
-
-    [Parameter, EditorRequired]
-    public TagCatalog Catalog { get; set; } = null!;
-
-    [Parameter, EditorRequired]
-    public TopicCatalog Topics { get; set; } = null!;
-
-    [Parameter]
-    public EventCallback Changed { get; set; }
-
-    [Parameter]
-    public EventCallback Cleared { get; set; }
-
-    List<BibleBookRow> SelectedBooks() =>
-        Catalog.Books.Where(book => Selection.BookIds.Contains(book.Id)).ToList();
-
-    void ToggleBooks() => Selection.BooksOpen = !Selection.BooksOpen;
-
-    void ToggleTopics() => Selection.TopicsOpen = !Selection.TopicsOpen;
-
-    List<TopicRow> ChosenTopics() =>
-        Topics.Topics.Where(topic => Selection.TopicAnswers.ContainsKey(topic.Code)).ToList();
-
-    void OnKeyword() => Changed.InvokeAsync();
-
-    bool TestamentSelected(List<int> bookIds) =>
-        bookIds.Count > 0 && bookIds.TrueForAll(Selection.BookIds.Contains);
-
-    void SetBook(int bookId, ChangeEventArgs change)
-    {
-        if (change.Value is true)
-            Selection.BookIds.Add(bookId);
-        else
-            Selection.BookIds.Remove(bookId);
-
-        Changed.InvokeAsync();
-    }
-
-    void SetTestament(List<int> bookIds, ChangeEventArgs change)
-    {
-        if (change.Value is true)
-        {
-            foreach (var bookId in bookIds)
-                Selection.BookIds.Add(bookId);
-        }
-        else
-        {
-            foreach (var bookId in bookIds)
-                Selection.BookIds.Remove(bookId);
-        }
-
-        Changed.InvokeAsync();
-    }
-
-    void RemoveBook(int bookId)
-    {
-        Selection.BookIds.Remove(bookId);
-        Changed.InvokeAsync();
-    }
-
-    string TopicChoice(string code) =>
-        Selection.TopicAnswers.TryGetValue(code, out var answer) ? answer : "None";
-
-    void RemoveTopic(string code) => SetTopic(code, "None");
-
-    void SetTopic(string code, string choice)
-    {
-        if (choice == "None")
-            Selection.TopicAnswers.Remove(code);
-        else
-            Selection.TopicAnswers[code] = choice;
-
-        Changed.InvokeAsync();
-    }
-
-    void SetMatch(bool matchAny)
-    {
-        if (Selection.MatchAnyTag == matchAny)
-            return;
-
-        Selection.MatchAnyTag = matchAny;
-        Changed.InvokeAsync();
-    }
-
-    void PickTag(int id)
-    {
-        if (!Selection.TagIds.Contains(id))
-            Selection.TagIds.Add(id);
-
-        Selection.TagQuery = "";
-        Selection.Suggestions = [];
-        Changed.InvokeAsync();
-    }
-
-    void RemoveTag(int id)
-    {
-        Selection.TagIds.Remove(id);
-        Changed.InvokeAsync();
-    }
-
-    void OnTagQuery() => Selection.RefreshSuggestions(Catalog);
-
-    void OnTagKeyDown(KeyboardEventArgs key)
-    {
-        if (key.Key == "Escape")
-        {
-            Selection.TagQuery = "";
-            Selection.Suggestions = [];
-            return;
-        }
-
-        if (key.Key == "Enter" && Selection.Suggestions.Count > 0)
-            PickTag(Selection.Suggestions[0].Id);
-    }
-
-    void OnCleared() => Cleared.InvokeAsync();
-}

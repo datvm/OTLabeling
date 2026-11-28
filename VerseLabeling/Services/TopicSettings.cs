@@ -11,10 +11,10 @@ sealed class TopicSettings
     public required int Rpm { get; init; }
     public required int RetryDelaySeconds { get; init; }
     public required string Model { get; init; }
-    public required int ResumeRunId { get; init; }
+    public required bool ForceNewRun { get; init; }
     public required IReadOnlyList<TopicSpec> Topics { get; init; }
 
-    public static TopicSettings Read(AppConfig config)
+    public static TopicSettings Read(AppConfig config, string configDirectory)
     {
         var jev = config.Jev ?? throw new LabelingException("Jev is missing.");
         var model = jev.Model;
@@ -29,23 +29,24 @@ sealed class TopicSettings
         if (step != TopicLabeler.StepName)
             throw new LabelingException($"Step '{step}' has no design file.");
 
-        var resumeRunId = RunSettings.ReadResume(labeling.ResumeRun);
+        var forceNewRun = RunSettings.ReadForceNewRun(labeling.ForceNewRun);
+        var resume = !forceNewRun && CurrentRun.Exists(configDirectory);
         IReadOnlyList<string> bookCodes;
         string chaptersText;
         ChapterRange? range;
         IReadOnlyList<TopicSpec> topics;
-        if (resumeRunId == 0)
-        {
-            bookCodes = RunSettings.ReadBooks(labeling.Books);
-            chaptersText = RunSettings.ReadChapters(labeling.Chapters, out range);
-            topics = ReadTopics(labeling.Topics);
-        }
-        else
+        if (resume)
         {
             bookCodes = [];
             chaptersText = "";
             range = null;
             topics = [];
+        }
+        else
+        {
+            bookCodes = RunSettings.ReadBooks(labeling.Books);
+            chaptersText = RunSettings.ReadChapters(labeling.Chapters, out range);
+            topics = ReadTopics(labeling.Topics);
         }
 
         return new TopicSettings
@@ -59,7 +60,7 @@ sealed class TopicSettings
             Rpm = RunSettings.ReadRpm(labeling.Rpm),
             RetryDelaySeconds = RunSettings.ReadRetryDelay(labeling.RetryDelaySeconds),
             Model = model.Trim(),
-            ResumeRunId = resumeRunId,
+            ForceNewRun = forceNewRun,
             Topics = topics,
         };
     }
@@ -92,11 +93,76 @@ sealed class TopicSettings
             if (!seen.Add(code))
                 throw new LabelingException($"Topic code '{code}' is repeated.");
 
-            list.Add(new TopicSpec(code, title, question, order));
+            var note = topic.Note is null ? null : topic.Note.Trim();
+            var kind = ReadKind(topic.Kind, code);
+            var categories = ReadNames(topic.Categories, code, "category");
+            var levels = ReadNames(topic.Levels, code, "level");
+            if (kind is null or TopicKind.Noul)
+            {
+                if (categories.Count > 0 || levels.Count > 0)
+                    throw new LabelingException($"Topic '{code}' is Noul and cannot have categories or levels.");
+            }
+            else if (kind == TopicKind.Score)
+            {
+                if (categories.Count > 0)
+                    throw new LabelingException($"Topic '{code}' is a Score and cannot have categories.");
+
+                if (levels.Count < TopicLimits.MinimumOptions)
+                    throw new LabelingException($"Topic '{code}' needs at least two score levels.");
+
+                if (levels.Count > TopicLimits.MaximumScoreLevels)
+                    throw new LabelingException($"Topic '{code}' has more than ten score levels.");
+            }
+            else
+            {
+                if (levels.Count > 0)
+                    throw new LabelingException($"Topic '{code}' is a Choice and cannot have score levels.");
+
+                if (categories.Count < TopicLimits.MinimumOptions)
+                    throw new LabelingException($"Topic '{code}' needs at least two categories.");
+            }
+
+            list.Add(new TopicSpec(code, title, question, note, order, kind, categories, levels));
             order++;
         }
 
         return list;
+    }
+
+    static TopicKind? ReadKind(string? kind, string code)
+    {
+        if (string.IsNullOrWhiteSpace(kind))
+            return null;
+
+        return kind.Trim() switch
+        {
+            "Noul" => TopicKind.Noul,
+            "Score" => TopicKind.Score,
+            "Choice" => TopicKind.Choice,
+            _ => throw new LabelingException($"Topic '{code}' kind '{kind}' is not Noul, Score, or Choice."),
+        };
+    }
+
+    static IReadOnlyList<string> ReadNames(string[]? values, string code, string field)
+    {
+        if (values is null || values.Length == 0)
+            return [];
+
+        var names = new List<string>(values.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var value in values)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                throw new LabelingException($"Topic '{code}' has a blank {field}.");
+
+            var name = value.Trim();
+            if (!seen.Add(name))
+                throw new LabelingException($"Topic '{code}' repeats {field} '{name}'.");
+
+            names.Add(name);
+        }
+
+        return names;
     }
 
     static string BlankAsEmpty(string? value) =>
@@ -106,6 +172,28 @@ sealed class TopicSettings
         text.Any(char.IsLetterOrDigit);
 }
 
-sealed record TopicSpec(string Code, string Title, string Question, int SortOrder);
+static class TopicLimits
+{
+    public const int MinimumOptions = 2;
+    public const int MaximumScoreLevels = 10;
+}
 
-sealed record RunTopic(int Id, string Code, string Title, string Question, int SortOrder);
+sealed record TopicSpec(
+    string Code,
+    string Title,
+    string Question,
+    string? Note,
+    int SortOrder,
+    TopicKind? Kind,
+    IReadOnlyList<string> Categories,
+    IReadOnlyList<string> Levels);
+
+sealed record RunTopic(
+    string Code,
+    string Title,
+    string Question,
+    string Note,
+    int SortOrder,
+    TopicKind Kind,
+    IReadOnlyList<string> Categories,
+    IReadOnlyList<string> Levels);

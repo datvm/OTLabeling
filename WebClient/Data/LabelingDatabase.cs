@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.JSInterop;
 
 namespace WebClient.Data;
@@ -5,6 +6,13 @@ namespace WebClient.Data;
 public sealed class LabelingDatabase(IJSRuntime js)
 {
     public const string DefaultBookOrderCode = "ENG";
+
+    int active;
+    Task? gate;
+
+    public bool IsQuerying => active > 0;
+
+    public event Action? QueryingChanged;
 
     public Task<IReadOnlyList<BookOrderRow>> GetBookOrdersAsync()
         => QueryAsync<BookOrderRow>("SELECT Id, Code, Name FROM BookOrders ORDER BY Id");
@@ -80,41 +88,62 @@ public sealed class LabelingDatabase(IJSRuntime js)
     public Task<IReadOnlyList<VerseTagRow>> GetVerseTagsAsync()
         => QueryAsync<VerseTagRow>(
             """
-            WITH RECURSIVE Walk AS (
-                SELECT Id AS RootId, Id AS TagId FROM VerseTags
-                UNION
-                SELECT walk.RootId, child.TagId
-                FROM VerseTagParents child
-                INNER JOIN Walk walk ON walk.TagId = child.ParentTagId
-            )
-            SELECT t.Id, t.Name, t.Subclassifier, COUNT(DISTINCT m.VerseId) AS VerseCount
-            FROM VerseTags t
-            LEFT JOIN Walk walk ON walk.RootId = t.Id
-            LEFT JOIN VerseTagMappings m ON m.VerseTagId = walk.TagId
-            GROUP BY t.Id, t.Name, t.Subclassifier
-            ORDER BY t.Name, t.Subclassifier
+            SELECT Id, Name, Subclassifier, 0 AS VerseCount
+            FROM VerseTags
+            ORDER BY Name, Subclassifier
             """);
 
     public async Task<VerseTagRow?> GetVerseTagAsync(int id)
     {
         var rows = await QueryAsync<VerseTagRow>(
             """
-            WITH RECURSIVE Walk AS (
-                SELECT Id AS RootId, Id AS TagId FROM VerseTags
-                UNION
-                SELECT walk.RootId, child.TagId
-                FROM VerseTagParents child
-                INNER JOIN Walk walk ON walk.TagId = child.ParentTagId
-            )
-            SELECT t.Id, t.Name, t.Subclassifier, COUNT(DISTINCT m.VerseId) AS VerseCount
-            FROM VerseTags t
-            LEFT JOIN Walk walk ON walk.RootId = t.Id
-            LEFT JOIN VerseTagMappings m ON m.VerseTagId = walk.TagId
-            WHERE t.Id = ?
-            GROUP BY t.Id, t.Name, t.Subclassifier
+            SELECT Id, Name, Subclassifier, 0 AS VerseCount
+            FROM VerseTags
+            WHERE Id = ?
             """,
             id);
         return rows.FirstOrDefault();
+    }
+
+    public async Task<int> CountMatchingVersesAsync(TagCountFilter filter)
+    {
+        var parameters = new List<object>();
+        var sql = new StringBuilder();
+        sql.Append(
+            """
+            SELECT COUNT(DISTINCT m.VerseId) AS VerseCount
+            FROM VerseTagMappings m
+            INNER JOIN BibleVerses v ON v.Id = m.VerseId
+            WHERE 1 = 1
+            """);
+        AppendVerseFilter(sql, parameters, filter);
+        var rows = await QueryAsync<VerseCountRow>(sql.ToString(), parameters.ToArray());
+        return rows.Count == 0 ? 0 : rows[0].VerseCount;
+    }
+
+    public async Task<Dictionary<int, int>> CountDirectVersesAsync(
+        IReadOnlyCollection<int> tagIds,
+        TagCountFilter filter)
+    {
+        if (tagIds.Count == 0)
+            return [];
+
+        var parameters = new List<object>();
+        var marks = AddMarks(tagIds, parameters);
+        var sql = new StringBuilder();
+        sql.Append(
+            """
+            SELECT m.VerseTagId AS TagId, COUNT(DISTINCT m.VerseId) AS VerseCount
+            FROM VerseTagMappings m
+            INNER JOIN BibleVerses v ON v.Id = m.VerseId
+            WHERE m.VerseTagId IN (
+            """);
+        sql.Append(marks);
+        sql.Append(')');
+        AppendVerseFilter(sql, parameters, filter);
+        sql.Append(" GROUP BY m.VerseTagId");
+        var rows = await QueryAsync<VerseCountRow>(sql.ToString(), parameters.ToArray());
+        return rows.ToDictionary(row => row.TagId, row => row.VerseCount);
     }
 
     public Task<IReadOnlyList<VerseTagParentLink>> GetVerseTagParentLinksAsync()
@@ -122,14 +151,6 @@ public sealed class LabelingDatabase(IJSRuntime js)
             """
             SELECT link.TagId, link.ParentTagId
             FROM VerseTagParents link
-            """);
-
-    public Task<IReadOnlyList<TagVerseLink>> GetTagVerseLinksAsync()
-        => QueryAsync<TagVerseLink>(
-            """
-            SELECT m.VerseId, v.BookId, m.VerseTagId AS TagId
-            FROM VerseTagMappings m
-            INNER JOIN BibleVerses v ON v.Id = m.VerseId
             """);
 
     public Task<IReadOnlyList<VerseTagRef>> GetVerseTagParentsAsync(int tagId)
@@ -202,63 +223,167 @@ public sealed class LabelingDatabase(IJSRuntime js)
         return verses;
     }
 
-    public Task<IReadOnlyList<TopicRow>> GetTopicsAsync()
-        => QueryAsync<TopicRow>(
+    public async Task<IReadOnlyList<TopicRow>> GetTopicsAsync()
+    {
+        var topics = await QueryAsync<TopicRow>(
             """
-            SELECT t.Id, t.Code, t.Title, t.Question,
-                   CAST(SUM(CASE WHEN a.Answer = 'Yes' THEN 1 ELSE 0 END) AS INTEGER) AS YesCount
-            FROM Topics t
-            LEFT JOIN VerseTopicAnswers a ON a.Code = t.Code
-            GROUP BY t.Id, t.Code, t.Title, t.Question
-            ORDER BY t.Id
+            SELECT Id, Code, Title, Question, Note, Kind
+            FROM Topics
+            ORDER BY Id
             """);
+        await AttachOptionsAsync(topics);
+        return topics;
+    }
 
     public async Task<TopicRow?> GetTopicByCodeAsync(string code)
     {
         var rows = await QueryAsync<TopicRow>(
             """
-            SELECT t.Id, t.Code, t.Title, t.Question,
-                   CAST(SUM(CASE WHEN a.Answer = 'Yes' THEN 1 ELSE 0 END) AS INTEGER) AS YesCount
-            FROM Topics t
-            LEFT JOIN VerseTopicAnswers a ON a.Code = t.Code
-            WHERE t.Code = ?
-            GROUP BY t.Id, t.Code, t.Title, t.Question
+            SELECT Id, Code, Title, Question, Note, Kind
+            FROM Topics
+            WHERE Code = ?
             """,
             code);
-        return rows.FirstOrDefault();
+        var topic = rows.FirstOrDefault();
+        if (topic is null)
+            return null;
+
+        await AttachOptionsAsync([topic]);
+        return topic;
     }
 
-    public Task<IReadOnlyList<VerseTopicAnswerRow>> GetVerseTopicAnswersAsync()
-        => QueryAsync<VerseTopicAnswerRow>(
-            """
-            SELECT a.VerseId, t.Code, t.Title, t.Question, a.Answer,
-                   CAST(a.Probability AS REAL) AS Probability
-            FROM VerseTopicAnswers a
-            INNER JOIN Topics t ON t.Code = a.Code
-            ORDER BY a.VerseId, t.Id
-            """);
-
-    public async Task<IReadOnlyList<TaggedVerseRow>> GetVersesForTopicAsync(string code, string answer)
+    public async Task<IReadOnlyList<VerseTopicAnswerRow>> GetVerseTopicAnswersAsync()
     {
+        var rows = await QueryAsync<TopicProbabilitySqlRow>(ProbabilityRowsSql("", ""));
+        return AggregateAnswers(rows);
+    }
+
+    public async Task<Dictionary<int, List<VerseTopicChip>>> GetTopicChipsByVerseAsync(IReadOnlyList<int> verseIds)
+    {
+        var chipsByVerse = new Dictionary<int, List<VerseTopicChip>>();
+        if (verseIds.Count == 0)
+            return chipsByVerse;
+
+        foreach (var batch in verseIds.Chunk(VerseBatch))
+        {
+            var parameters = new List<object>();
+            AddMarks(batch, parameters);
+            var values = string.Join(",", Enumerable.Repeat("(?)", batch.Length));
+            var rows = await QueryAsync<TopicProbabilitySqlRow>(
+                "WITH ids(VerseId) AS (VALUES " + values + ")\n"
+                + ProbabilityRowsSql(
+                    " AND a.VerseId IN (SELECT VerseId FROM ids)",
+                    """
+                     AND (
+                            (t.Kind = 'Noul' AND a.OptionId IS NULL AND a.Probability > 0.3)
+                            OR (t.Kind <> 'Noul' AND a.OptionId IS NOT NULL)
+                         )
+                    """),
+                parameters.ToArray());
+
+            foreach (var row in AggregateAnswers(rows))
+            {
+                if (row.Kind is TopicKinds.Score or TopicKinds.Choice && row.Answer.Length == 0)
+                    continue;
+
+                if (!chipsByVerse.TryGetValue(row.VerseId, out var chips))
+                {
+                    chips = [];
+                    chipsByVerse.Add(row.VerseId, chips);
+                }
+
+                chips.Add(ChipFrom(row));
+            }
+        }
+
+        return chipsByVerse;
+    }
+
+    public async Task<HashSet<int>> GetVerseIdsMatchingTopicsAsync(
+        IReadOnlyList<int> verseIds,
+        IReadOnlyList<TopicCountConstraint> topics)
+    {
+        var matched = new HashSet<int>();
+        if (verseIds.Count == 0 || topics.Count == 0)
+            return matched;
+
+        foreach (var batch in verseIds.Chunk(VerseBatch))
+        {
+            var parameters = new List<object>();
+            var marks = AddMarks(batch, parameters);
+            var sql = new StringBuilder();
+            sql.Append("SELECT v.Id AS VerseId FROM BibleVerses v WHERE v.Id IN (");
+            sql.Append(marks);
+            sql.Append(')');
+            foreach (var topic in topics)
+                TopicAnswerSql.Append(sql, parameters, "v.Id", topic);
+
+            var rows = await QueryAsync<VerseIdOnlyRow>(sql.ToString(), parameters.ToArray());
+            foreach (var row in rows)
+                matched.Add(row.VerseId);
+        }
+
+        return matched;
+    }
+
+    public async Task<IReadOnlyList<TopicChapterCountRow>> GetTopicChapterCountsAsync(int topicId, TopicVerseQuery query)
+    {
+        var parameters = new List<object> { DefaultBookOrderCode, topicId };
+        var filter = TopicAnswerFilter(query, parameters);
+        return await QueryAsync<TopicChapterCountRow>(
+            $"""
+            SELECT b.Id AS BookId, b.Code AS BookCode, b.Name AS BookName,
+                   v.Chapter AS Chapter, COUNT(DISTINCT v.Id) AS VerseCount
+            FROM VerseTopicAnswers a
+            INNER JOIN BibleVerses v ON v.Id = a.VerseId
+            INNER JOIN BibleBooks b ON b.Id = v.BookId
+            INNER JOIN BookOrderItems i ON i.BookId = b.Id
+            INNER JOIN BookOrders o ON o.Id = i.BookOrderId
+            WHERE o.Code = ? AND a.TopicId = ?{filter}
+            GROUP BY i."Order", b.Id, b.Code, b.Name, v.Chapter
+            ORDER BY i."Order", v.Chapter
+            """,
+            parameters.ToArray());
+    }
+
+    public async Task<IReadOnlyList<TaggedVerseRow>> GetVersesForTopicAsync(
+        int topicId,
+        TopicVerseQuery query,
+        IReadOnlyList<TopicChapterCountRow> chapters)
+    {
+        if (chapters.Count == 0)
+            return [];
+
+        var parameters = new List<object> { DefaultBookOrderCode, topicId };
+        var filter = TopicAnswerFilter(query, parameters);
+        var chapterSql = new StringBuilder(" AND (");
+        for (var index = 0; index < chapters.Count; index++)
+        {
+            if (index > 0)
+                chapterSql.Append(" OR ");
+
+            parameters.Add(chapters[index].BookId);
+            parameters.Add(chapters[index].Chapter);
+            chapterSql.Append("(v.BookId = ? AND v.Chapter = ?)");
+        }
+
+        chapterSql.Append(')');
         var rows = await QueryAsync<TopicVerseLinkRow>(
-            """
+            $"""
             SELECT b.Id AS BookId, b.Code AS BookCode, b.Name AS BookName,
                    v.Id AS VerseId, v.Chapter, v.VerseNumber, v.Text,
                    t.Id AS TagId, t.Name AS TagName, t.Subclassifier AS TagSubclassifier
             FROM VerseTopicAnswers a
-            INNER JOIN Topics topic ON topic.Code = a.Code
             INNER JOIN BibleVerses v ON v.Id = a.VerseId
             INNER JOIN BibleBooks b ON b.Id = v.BookId
             INNER JOIN BookOrderItems i ON i.BookId = b.Id
             INNER JOIN BookOrders o ON o.Id = i.BookOrderId
             LEFT JOIN VerseTagMappings m ON m.VerseId = v.Id
             LEFT JOIN VerseTags t ON t.Id = m.VerseTagId
-            WHERE o.Code = ? AND topic.Code = ? AND a.Answer = ?
+            WHERE o.Code = ? AND a.TopicId = ?{filter}{chapterSql}
             ORDER BY i."Order", v.Chapter, v.VerseNumber, m.TagIndex
             """,
-            DefaultBookOrderCode,
-            code,
-            answer);
+            parameters.ToArray());
 
         var parents = await ParentIdsByChildAsync();
         var verses = new List<TaggedVerseRow>();
@@ -293,6 +418,181 @@ public sealed class LabelingDatabase(IJSRuntime js)
         }
 
         return verses;
+    }
+
+    public async Task<IReadOnlyList<int>> ReadVerseIdsAsync(string sql)
+    {
+        var rejection = VerseIdSql.Rejection(sql);
+        if (rejection is not null)
+            throw new InvalidOperationException(rejection);
+
+        var values = await RunAsync(async () => await js.InvokeAsync<List<int>>("appDb.verseIds", sql));
+        var ids = new List<int>(values.Count);
+        var seen = new HashSet<int>();
+        foreach (var id in values)
+        {
+            if (seen.Add(id))
+                ids.Add(id);
+        }
+
+        return ids;
+    }
+
+    public async Task<Dictionary<int, int>> GetVerseCountsByBookAsync()
+    {
+        var rows = await QueryAsync<BookVerseCountRow>(
+            """
+            SELECT BookId, COUNT(*) AS VerseCount
+            FROM BibleVerses
+            GROUP BY BookId
+            """);
+        return rows.ToDictionary(row => row.BookId, row => row.VerseCount);
+    }
+
+    public async Task<Dictionary<int, int>> GetBookIdsByVerseAsync(IReadOnlyList<int> verseIds)
+    {
+        var map = new Dictionary<int, int>();
+        if (verseIds.Count == 0)
+            return map;
+
+        foreach (var batch in verseIds.Chunk(VerseBatch))
+        {
+            var parameters = new List<object>();
+            var marks = AddMarks(batch, parameters);
+            var rows = await QueryAsync<VerseBookRow>(
+                $"SELECT Id AS VerseId, BookId FROM BibleVerses WHERE Id IN ({marks})",
+                parameters.ToArray());
+            foreach (var row in rows)
+                map[row.VerseId] = row.BookId;
+        }
+
+        return map;
+    }
+
+    public async Task<IReadOnlyList<VersePlaceRow>> GetVersePlacesAsync(IReadOnlyList<int> verseIds)
+    {
+        if (verseIds.Count == 0)
+            return [];
+
+        var rows = new List<VersePlaceRow>();
+        foreach (var batch in verseIds.Chunk(VerseBatch))
+        {
+            var parameters = new List<object>();
+            var marks = AddMarks(batch, parameters);
+            var part = await QueryAsync<VersePlaceRow>(
+                $"""
+                SELECT v.Id AS VerseId, v.BookId, b.Code AS BookCode, v.AccumulatedVerseNumber
+                FROM BibleVerses v
+                INNER JOIN BibleBooks b ON b.Id = v.BookId
+                WHERE v.Id IN ({marks})
+                """,
+                parameters.ToArray());
+            rows.AddRange(part);
+        }
+
+        return rows;
+    }
+
+    public async Task<IReadOnlyList<TaggedVerseRow>> GetVersesByIdsAsync(IReadOnlyList<int> verseIds)
+    {
+        if (verseIds.Count == 0)
+            return [];
+
+        var rows = new List<VerseIdLinkRow>();
+        foreach (var batch in verseIds.Chunk(VerseBatch))
+        {
+            var parameters = new List<object> { DefaultBookOrderCode };
+            var marks = AddMarks(batch, parameters);
+            var part = await QueryAsync<VerseIdLinkRow>(
+                $"""
+                SELECT i."Order" AS BookOrder,
+                       b.Id AS BookId, b.Code AS BookCode, b.Name AS BookName,
+                       v.Id AS VerseId, v.Chapter, v.VerseNumber, v.Text,
+                       t.Id AS TagId, t.Name AS TagName, t.Subclassifier AS TagSubclassifier
+                FROM BibleVerses v
+                INNER JOIN BibleBooks b ON b.Id = v.BookId
+                INNER JOIN BookOrderItems i ON i.BookId = b.Id
+                INNER JOIN BookOrders o ON o.Id = i.BookOrderId
+                LEFT JOIN VerseTagMappings m ON m.VerseId = v.Id
+                LEFT JOIN VerseTags t ON t.Id = m.VerseTagId
+                WHERE o.Code = ? AND v.Id IN ({marks})
+                ORDER BY i."Order", v.Chapter, v.VerseNumber, m.TagIndex
+                """,
+                parameters.ToArray());
+            rows.AddRange(part);
+        }
+
+        var parents = await ParentIdsByChildAsync();
+        var verses = new List<TaggedVerseRow>();
+        foreach (var group in rows
+            .GroupBy(row => row.VerseId)
+            .OrderBy(group => group.First().BookOrder)
+            .ThenBy(group => group.First().Chapter)
+            .ThenBy(group => group.First().VerseNumber))
+        {
+            var first = group.First();
+            var tags = new List<VerseTagRef>();
+            foreach (var row in group)
+            {
+                if (row.TagId is not int tagId || row.TagName is null)
+                    continue;
+
+                tags.Add(new VerseTagRef
+                {
+                    Id = tagId,
+                    Name = row.TagName,
+                    Subclassifier = row.TagSubclassifier ?? "",
+                });
+            }
+
+            verses.Add(new TaggedVerseRow
+            {
+                VerseId = first.VerseId,
+                BookId = first.BookId,
+                BookCode = first.BookCode,
+                BookName = first.BookName,
+                Chapter = first.Chapter,
+                VerseNumber = first.VerseNumber,
+                Text = first.Text,
+                Tags = OrganizeTags(tags, parents),
+            });
+        }
+
+        return verses;
+    }
+
+    const int VerseBatch = 300;
+
+    sealed class BookVerseCountRow
+    {
+        public int BookId { get; set; }
+        public int VerseCount { get; set; }
+    }
+
+    sealed class VerseBookRow
+    {
+        public int VerseId { get; set; }
+        public int BookId { get; set; }
+    }
+
+    sealed class VerseIdOnlyRow
+    {
+        public int VerseId { get; set; }
+    }
+
+    sealed class VerseIdLinkRow
+    {
+        public int BookOrder { get; set; }
+        public int BookId { get; set; }
+        public string BookCode { get; set; } = "";
+        public string BookName { get; set; } = "";
+        public int VerseId { get; set; }
+        public int Chapter { get; set; }
+        public int VerseNumber { get; set; }
+        public string Text { get; set; } = "";
+        public int? TagId { get; set; }
+        public string? TagName { get; set; }
+        public string? TagSubclassifier { get; set; }
     }
 
     async Task AttachLabelsAsync(IReadOnlyList<BibleBookRow> books)
@@ -513,9 +813,267 @@ public sealed class LabelingDatabase(IJSRuntime js)
         trail.Remove(tag.Id);
     }
 
+    static string AddMarks(IReadOnlyCollection<int> ids, List<object> parameters)
+    {
+        foreach (var id in ids)
+            parameters.Add(id);
+
+        return string.Join(',', Enumerable.Repeat("?", ids.Count));
+    }
+
+    static void AppendVerseFilter(StringBuilder sql, List<object> parameters, TagCountFilter filter)
+    {
+        if (filter.BookIds.Count > 0)
+        {
+            sql.Append(" AND v.BookId IN (");
+            sql.Append(AddMarks(filter.BookIds, parameters));
+            sql.Append(')');
+        }
+
+        if (filter.TagIds.Count > 0)
+        {
+            sql.Append(" AND m.VerseId IN (WITH RECURSIVE Descendants AS (");
+            if (filter.MatchAnyTag)
+                sql.Append(TagSeed(filter.TagIds, parameters));
+            else
+            {
+                parameters.Add(filter.TagIds[0]);
+                sql.Append("SELECT ? AS TagId");
+            }
+
+            sql.Append(
+                """
+                 UNION SELECT child.TagId FROM VerseTagParents child INNER JOIN Descendants parent ON parent.TagId = child.ParentTagId) SELECT hit.VerseId FROM VerseTagMappings hit WHERE hit.VerseTagId IN (SELECT TagId FROM Descendants))
+                """);
+
+            if (!filter.MatchAnyTag)
+            {
+                for (var index = 1; index < filter.TagIds.Count; index++)
+                {
+                    parameters.Add(filter.TagIds[index]);
+                    sql.Append(
+                        """
+                         AND m.VerseId IN (WITH RECURSIVE Descendants AS (SELECT ? AS TagId UNION SELECT child.TagId FROM VerseTagParents child INNER JOIN Descendants parent ON parent.TagId = child.ParentTagId) SELECT hit.VerseId FROM VerseTagMappings hit WHERE hit.VerseTagId IN (SELECT TagId FROM Descendants))
+                        """);
+                }
+            }
+        }
+
+        foreach (var topic in filter.Topics)
+            TopicAnswerSql.Append(sql, parameters, "m.VerseId", topic);
+    }
+
+    async Task AttachOptionsAsync(IReadOnlyList<TopicRow> topics)
+    {
+        if (topics.Count == 0)
+            return;
+
+        var options = await QueryAsync<TopicOptionRow>(
+            """
+            SELECT Id, TopicId, Text, SortOrder
+            FROM TopicOptions
+            ORDER BY TopicId, SortOrder, Id
+            """);
+        var byTopic = new Dictionary<int, List<TopicOptionRow>>();
+        foreach (var option in options)
+        {
+            if (!byTopic.TryGetValue(option.TopicId, out var list))
+            {
+                list = [];
+                byTopic[option.TopicId] = list;
+            }
+
+            list.Add(option);
+        }
+
+        foreach (var topic in topics)
+        {
+            if (byTopic.TryGetValue(topic.Id, out var list))
+                topic.Options = list;
+        }
+    }
+
+    static string TopicAnswerFilter(TopicVerseQuery query, List<object> parameters)
+    {
+        if (query.Kind is TopicKinds.Score or TopicKinds.Choice)
+        {
+            if (query.OptionId is not int optionId)
+                return " AND 0";
+
+            parameters.Add(optionId);
+            var sql = new StringBuilder(" AND a.OptionId = ?");
+            if (query.MinProbability is double min)
+            {
+                parameters.Add(min);
+                sql.Append(" AND a.Probability >= ?");
+            }
+
+            if (query.MaxProbability is double max)
+            {
+                parameters.Add(max);
+                sql.Append(" AND a.Probability <= ?");
+            }
+
+            return sql.ToString();
+        }
+
+        parameters.Add(query.Answer);
+        parameters.Add(query.Answer);
+        parameters.Add(query.Answer);
+        return """
+             AND a.OptionId IS NULL
+             AND (
+                    (? = 'Yes' AND a.Probability >= 0.7)
+                    OR (? = 'No' AND a.Probability <= 0.3)
+                    OR (? = 'Ambiguous' AND a.Probability > 0.3 AND a.Probability < 0.7)
+                  )
+            """;
+    }
+
+    static string ProbabilityRowsSql(string rowFilter, string kindFilter) =>
+        $"""
+        SELECT a.VerseId, t.Id AS TopicSort, t.Code, t.Title, t.Question, t.Kind,
+               a.OptionId, o.SortOrder, o.Text AS OptionText,
+               CAST(a.Probability AS REAL) AS Probability
+        FROM VerseTopicAnswers a
+        INNER JOIN Topics t ON t.Id = a.TopicId
+        LEFT JOIN TopicOptions o ON o.Id = a.OptionId
+        WHERE 1 = 1{kindFilter}{rowFilter}
+        ORDER BY a.VerseId, t.Id, o.SortOrder
+        """;
+
+    static List<VerseTopicAnswerRow> AggregateAnswers(IReadOnlyList<TopicProbabilitySqlRow> rows)
+    {
+        var answers = new List<VerseTopicAnswerRow>();
+        foreach (var group in rows.GroupBy(row => (row.VerseId, row.TopicSort)))
+        {
+            var first = group.First();
+            var answer = new VerseTopicAnswerRow
+            {
+                VerseId = first.VerseId,
+                Code = first.Code,
+                Title = first.Title,
+                Question = first.Question,
+                Kind = first.Kind,
+            };
+            if (first.Kind == TopicKinds.Noul)
+            {
+                var noul = group.FirstOrDefault(row => row.OptionId is null) ?? first;
+                answer.Probability = noul.Probability;
+                answer.Answer = TopicMath.NoulLabel(noul.Probability);
+                answers.Add(answer);
+                continue;
+            }
+
+            foreach (var row in group)
+            {
+                if (row.OptionId is null || row.SortOrder is not int sortOrder)
+                    continue;
+
+                answer.Probabilities.Add(new TopicProbabilityShare
+                {
+                    SortOrder = sortOrder,
+                    Text = row.OptionText ?? "",
+                    Probability = row.Probability,
+                });
+            }
+
+            if (answer.Probabilities.Count == 0)
+                continue;
+
+            answer.Answer = first.Kind == TopicKinds.Score
+                ? TopicDisplay.Number(TopicMath.ExpectedScore(answer.Probabilities))
+                : TopicMath.WinningText(answer.Probabilities);
+            if (answer.Answer.Length == 0)
+                continue;
+
+            answers.Add(answer);
+        }
+
+        return answers;
+    }
+
+    static VerseTopicChip ChipFrom(VerseTopicAnswerRow row) => new()
+    {
+        Code = row.Code,
+        Title = row.Title,
+        Question = row.Question,
+        Kind = row.Kind,
+        Answer = row.Answer,
+        Probability = row.Probability,
+    };
+
+    sealed class TopicProbabilitySqlRow
+    {
+        public int VerseId { get; set; }
+        public int TopicSort { get; set; }
+        public string Code { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Question { get; set; } = "";
+        public string Kind { get; set; } = "";
+        public int? OptionId { get; set; }
+        public int? SortOrder { get; set; }
+        public string? OptionText { get; set; }
+        public double Probability { get; set; }
+    }
+
+    static string TagSeed(IReadOnlyList<int> tagIds, List<object> parameters)
+    {
+        var parts = new string[tagIds.Count];
+        for (var index = 0; index < tagIds.Count; index++)
+        {
+            parameters.Add(tagIds[index]);
+            parts[index] = index == 0 ? "SELECT ? AS TagId" : "SELECT ?";
+        }
+
+        return string.Join(" UNION ", parts);
+    }
+
+    public Task<DatabaseManifest?> OpenLocalAsync()
+        => RunAsync(async () => await js.InvokeAsync<DatabaseManifest?>("appDb.openLocal"));
+
+    public Task<DatabaseManifest> DownloadAsync<T>(
+        string url,
+        DatabaseManifest manifest,
+        DotNetObjectReference<T> progress) where T : class
+        => RunAsync(async () => await js.InvokeAsync<DatabaseManifest>("appDb.download", url, manifest, progress));
+
+    public async Task RemoveAsync()
+    {
+        await RunAsync(async () =>
+        {
+            await js.InvokeVoidAsync("appDb.remove");
+            return true;
+        });
+    }
+
     async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, params object[] parameters)
     {
-        var rows = await js.InvokeAsync<List<T>>("appDb.query", sql, parameters);
+        var rows = await RunAsync(async () => await js.InvokeAsync<List<T>>("appDb.query", sql, parameters));
         return rows;
+    }
+
+    async Task<T> RunAsync<T>(Func<Task<T>> operation)
+    {
+        active++;
+        try
+        {
+            if (active == 1)
+                QueryingChanged?.Invoke();
+
+            // Paint "Querying..." before the worker runs. A completed gate means it is already showing.
+            gate ??= Task.Delay(1);
+            await gate;
+            return await operation();
+        }
+        finally
+        {
+            active--;
+            if (active == 0)
+            {
+                gate = null;
+                QueryingChanged?.Invoke();
+            }
+        }
     }
 }

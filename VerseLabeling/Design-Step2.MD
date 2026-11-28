@@ -3,9 +3,9 @@
 This file defines the step `label-topics`.
 Read `Design.MD` for the config, the error rule, the request limit, the database, and the log folder.
 This step reads `BibleBook`, `BibleVerse`, `ChapterContext`, and `Topic`.
-This step writes `Topic`, `LabelRun`, `LabelRunChapter`, `LabelRunTopic`, `LabelRunTopicAnswer`, and `VerseTopicAnswer`.
+This step writes `Topic`, `current-run.json`, and `VerseTopicAnswer`.
 This step does not write `ChapterContext`.
-This step does not write `VerseTag`, `VerseTagParent`, `VerseTagMapping`, or `VerseTagResolution`.
+This step does not write `VerseTag`, `VerseTagParent`, or `VerseTagMapping`.
 This step writes a log.
 
 The program does not read this file to build the request.
@@ -47,10 +47,10 @@ A title with a letter or a digit replaces the stored title.
 A question with a letter or a digit replaces the stored question.
 A missing title, a blank title, or a title with no letter and no digit keeps the stored title.
 A missing question, a blank question, or a question with no letter and no digit keeps the stored question.
-The program then copies the stored code, title, and question onto `LabelRunTopic`.
+The program then copies the stored code, title, and question into `current-run.json`.
 A resumed run does not read `Topics`.
 A resumed run does not change `Topic`.
-A resumed run uses the `LabelRunTopic` rows stored on that run.
+A resumed run uses the topics stored in `current-run.json`.
 
 The code and the title do not go to Jev.
 The question goes to Jev.
@@ -110,9 +110,9 @@ A non-Israelite is a person or group outside that line.
 A foreigner is a non-Israelite.
 A sojourner counts as a foreigner when `chapter` or `previous` places that person outside the Israelite line.
 
-The program stores `https://api.typesafe.ai` in `LabelRun.BaseUrl`.
-The program stores `Jev.Model` in `LabelRun.Model`.
-`LabelRun.Summary` and `LabelRun.ImmediateContext` store the config values.
+The program stores `https://api.typesafe.ai` in `BaseUrl` in `current-run.json`.
+The program stores `Jev.Model` in `Model`.
+`Summary` and `ImmediateContext` in that file store the config values.
 Those two config values are not sent to Jev.
 
 Example of the request shape.
@@ -154,7 +154,7 @@ The program does not ask Jev to repair the response.
 The program writes the raw response before the check.
 The program does not write a raw file when the response has no body.
 The program does not store the chapter when the check fails.
-A failed check leaves that chapter's `LabelRunChapter.Filled` false.
+A failed check leaves that chapter's `Filled` false in `current-run.json`.
 
 The default context length is 64,000 tokens for the state and all questions together.
 The state and one question together must also fit in 32,000 tokens.
@@ -170,11 +170,11 @@ Any other API failure stops the run.
 
 ## Stored rows
 
-The program inserts `LabelRun` and one `LabelRunChapter` for every selected chapter before the first request.
-The same transaction inserts a missing `Topic` and updates a stored title or question when the config supplies one.
-The same transaction inserts one `LabelRunTopic` for every topic.
-`LabelRunTopic` stores the code, the title, the question, and the order copied from `Topic`.
-A later run does not change those `LabelRunTopic` rows.
+The program writes `current-run.json` before the first request.
+`Design.MD` defines that file.
+The same database transaction inserts a missing `Topic` and updates a stored title or question when the config supplies one.
+That transaction finishes before the program writes `current-run.json`.
+`Topics` in the file stores the code, the title, the question, and the order copied from `Topic`.
 
 `Topic` columns:
 
@@ -186,60 +186,33 @@ A later run does not change those `LabelRunTopic` rows.
 The code comparison ignores capital letters.
 `clear-runs` does not delete `Topic`.
 
-`LabelRunTopic` columns:
-
-- `Id`: integer key.
-- `LabelRunId`: required foreign key to `LabelRun`.
-- `SortOrder`: required integer. It starts at 1 and follows the `Topics` array.
-- `Code`: required text.
-- `Title`: required text.
-- `Question`: required text.
-
-The unique key is `LabelRunId`, then `SortOrder`.
-The unique key is `LabelRunId`, then `Code`.
-The code comparison ignores capital letters.
-
-`LabelRunTopicAnswer` is one answer from one run for one verse and one topic.
+`VerseTopicAnswer` is the current probability for one verse and one topic.
 The program writes these rows after the check succeeds.
 One transaction writes every verse of that chapter.
-
-`LabelRunTopicAnswer` columns:
-
-- `Id`: integer key.
-- `LabelRunId`: required foreign key to `LabelRun`.
-- `VerseId`: required foreign key to `BibleVerse`.
-- `LabelRunTopicId`: required foreign key to `LabelRunTopic`.
-- `Answer`: required text. The values are `Yes`, `No`, and `Ambiguous`.
-- `Probability`: required number from 0 to 1. It is the probability that the answer is yes.
-
-The unique key is `LabelRunId`, then `VerseId`, then `LabelRunTopicId`.
-
-`VerseTopicAnswer` is the current answer for one verse and one topic code.
-The same transaction replaces the current row for each code in this run.
-A code that this run does not ask stays as it is.
-The current row records the run that wrote it.
+The same transaction replaces the current row for each topic in this run.
+A topic that this run does not ask stays as it is.
+The program does not store Yes, No, or Ambiguous.
+A probability of 0.7 or higher is Yes.
+A probability of 0.3 or lower is No.
+A probability between those values is Ambiguous.
+The screen derives that word from `Probability`.
 
 `VerseTopicAnswer` columns:
 
 - `Id`: integer key.
 - `VerseId`: required foreign key to `BibleVerse`.
-- `Code`: required text. The topic code.
-- `Answer`: required text. The values are `Yes`, `No`, and `Ambiguous`.
-- `Probability`: required number from 0 to 1.
-- `LabelRunId`: required foreign key to `LabelRun`. The run that wrote this row.
+- `TopicId`: required foreign key to `Topic`.
+- `Probability`: required number from 0 to 1. It is the probability that the answer is yes.
 
-The unique key is `VerseId`, then `Code`.
-The code comparison ignores capital letters.
+The unique key is `VerseId`, then `TopicId`.
 
-The database rejects a delete of a run that still has a topic.
-The database rejects a delete of a run that still has a topic answer.
-The database rejects a delete of a topic that still has a topic answer.
 The database rejects a delete of a verse that still has a topic answer.
+The database rejects a delete of a topic that still has a topic answer.
 
 ## Chapter order
 
-`Design.MD` defines `ResumeRun` and `LabelRunChapter`.
-A new run inserts one `LabelRunChapter` for every selected chapter before the first request.
+`Design.MD` defines `current-run.json`.
+A new run writes one plan object for every selected chapter before the first request.
 The program reads the books in the `Books` array order.
 The program completes one book before the next book.
 Inside a book, the program sends the selected chapters in ascending order.
@@ -257,8 +230,8 @@ The failed chapter is not stored.
 
 A resumed run sends only the chapters whose `Filled` is false.
 The program uses the current `Rpm`, `RetryDelaySeconds`, and `Jev.Model`.
-The program writes those values back onto the run.
-The program writes `Run {id} resumed.` and the count of remaining chapters.
+The program writes those values back into `current-run.json`.
+The program writes `Run {run-key} resumed.` and the count of remaining chapters.
 When no chapter is missing, the program sets `Status` to `Completed`.
 The program writes that the run has no missing chapters.
 The program does not send a request.
@@ -322,9 +295,8 @@ The program writes `verses.csv` only after the check passes and the database tra
 The program writes `raw/{bookCode}-{chapter}.txt` for every response body.
 The program writes that file before the check.
 A failed check does not write that chapter to `verses.csv`.
-A failed check does not write that chapter to `LabelRunTopicAnswer` or `VerseTopicAnswer`.
+A failed check does not write that chapter to `VerseTopicAnswer`.
 
 ## Values to supply
 
 The user secret `Jev:ApiKey` on the VerseLabeling project.
-The user adds and applies the migration for `Topic`, `LabelRunTopic`, `LabelRunTopicAnswer`, and `VerseTopicAnswer`.
