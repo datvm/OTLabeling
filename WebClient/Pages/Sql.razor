@@ -1,0 +1,83 @@
+@page "/sql"
+@inject LabelingDatabase Db
+@inject DatabaseCatalog Databases
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+
+<PageTitle>SQL</PageTitle>
+
+<header class="page-head">
+    <h1>SQL</h1>
+    <p class="page-lead">Run a SQLite statement against the labeling database.</p>
+</header>
+
+@if (!databaseReady || !Databases.IsOpen)
+{
+    <DatabaseAvailability Ready="@(databaseReady)" />
+}
+else
+{
+    <label class="form-label" for="sql-text">Statement</label>
+    <textarea id="sql-text" class="form-control font-monospace mb-3" rows="16" spellcheck="false"
+              @bind="@(Statement)" @bind:event="oninput" @onkeydown="@(OnSqlKey)"></textarea>
+    <div class="page-actions">
+        <button type="button" class="btn btn-primary" disabled="@(running)" @onclick="@(Run)">@(running ? "Running..." : "Run")</button>
+        <button type="button" class="btn btn-outline-secondary" disabled="@(running)" @onclick="@(CopyShareUrl)">Copy share link</button>
+    </div>
+    @if (copyMessage is not null)
+    {
+        <p class="text-secondary">@(copyMessage)</p>
+    }
+    @if (runError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@(runError)</div>
+    }
+    else if (tables is not null)
+    {
+        @if (tables.Count == 0)
+        {
+            <p class="status-line">The statement completed.</p>
+        }
+        else
+        {
+            @foreach (var table in tables)
+            {
+                <p class="page-meta">@(RowCountText(table))</p>
+                @if (table.Columns.Count > 0)
+                {
+                    <div class="sql-result">
+                        <table>
+                            <thead>
+                                <tr>
+                                    @foreach (var column in table.Columns)
+                                    {
+                                        <th>@(column)</th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in table.Rows)
+                                {
+                                    <tr>
+                                        @for (var index = 0; index < table.Columns.Count; index++)
+                                        {
+                                            var value = ValueAt(row, index);
+                                            if (value is null)
+                                            {
+                                                <td class="sql-null">null</td>
+                                            }
+                                            else
+                                            {
+                                                <td>@(value)</td>
+                                            }
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+        }
+    }
+}

@@ -42,16 +42,18 @@ public static class AnalyzeShare
         return true;
     }
 
-    public static string Path(IReadOnlyList<string> sqls)
+    public static string Path(IReadOnlyList<string> sqls) => Path("analyze", sqls);
+
+    public static string Path(string page, IReadOnlyList<string> sqls)
     {
         if (sqls.Count == 0)
-            return "analyze";
+            return page;
 
         var parts = new string[sqls.Count];
         for (var index = 0; index < sqls.Count; index++)
             parts[index] = QueryKey + "=" + Uri.EscapeDataString(Encode(sqls[index]));
 
-        return "analyze?" + string.Join("&", parts);
+        return page + "?" + string.Join("&", parts);
     }
 
     static string Encode(string sql)

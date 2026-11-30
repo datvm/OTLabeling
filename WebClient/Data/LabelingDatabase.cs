@@ -1143,6 +1143,12 @@ public sealed class LabelingDatabase(IJSRuntime js)
         });
     }
 
+    public async Task<IReadOnlyList<SqlTableResult>> QueryTableAsync(string sql)
+    {
+        var tables = await RunAsync(async () => await js.InvokeAsync<List<SqlTableResult>>("appDb.queryTable", sql));
+        return tables ?? [];
+    }
+
     async Task<IReadOnlyList<T>> QueryAsync<T>(string sql, params object[] parameters)
     {
         var rows = await RunAsync(async () => await js.InvokeAsync<List<T>>("appDb.query", sql, parameters));

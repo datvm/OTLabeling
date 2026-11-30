@@ -10,6 +10,10 @@ export async function beforeStart() {
             return database.query(sql, params);
         },
 
+        queryTable(sql) {
+            return database.queryTable(sql);
+        },
+
         async copyText(text) {
             const value = String(text ?? "");
             try {
@@ -108,6 +112,10 @@ function startWorker() {
         query(sql, params) {
             const list = params && typeof params.length === "number" ? Array.from(params) : [];
             return call("query", { sql, params: list });
+        },
+
+        queryTable(sql) {
+            return call("queryTable", { sql });
         },
 
         open(bytes) {
