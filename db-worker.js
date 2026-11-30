@@ -55,8 +55,6 @@ function execute(message) {
     switch (message.op) {
         case "query":
             return query(message.sql, message.params);
-        case "verseIds":
-            return verseIds(message.sql);
         case "open":
             open(message.buffer);
             return null;
@@ -82,38 +80,6 @@ function query(sql, params) {
             rows.push(statement.getAsObject());
 
         return rows;
-    } finally {
-        statement.free();
-    }
-}
-
-function verseIds(sql) {
-    if (!db)
-        throw new Error("Database is not open.");
-
-    const statement = db.prepare(sql);
-    try {
-        const columns = statement.getColumnNames();
-        let verseColumn = -1;
-        for (let index = 0; index < columns.length; index++) {
-            if (String(columns[index]).trim().toLowerCase() === "verseid") {
-                verseColumn = index;
-                break;
-            }
-        }
-        if (verseColumn < 0)
-            throw new Error("The result has no VerseId column.");
-
-        const ids = [];
-        while (statement.step()) {
-            const value = statement.get()[verseColumn];
-            if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2147483647)
-                throw new Error("VerseId values must be integers.");
-
-            ids.push(value);
-        }
-
-        return ids;
     } finally {
         statement.free();
     }
