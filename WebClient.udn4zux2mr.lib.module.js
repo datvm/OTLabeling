@@ -62,33 +62,8 @@ export async function beforeStart() {
 
             const headerLength = Number(response.headers.get("content-length"));
             const expected = headerLength > 0 ? headerLength : 0;
-            const chunks = [];
-            let received = 0;
-            let reportedAt = 0;
-            const reader = response.body.getReader();
-            while (true) {
-                const step = await reader.read();
-                if (step.done)
-                    break;
-
-                chunks.push(step.value);
-                received += step.value.length;
-                const now = performance.now();
-                if (progress && (received === expected || now - reportedAt >= 100)) {
-                    reportedAt = now;
-                    await progress.invokeMethodAsync("Report", received, expected);
-                }
-            }
-
-            if (progress)
-                await progress.invokeMethodAsync("Report", received, expected);
-
-            const bytes = new Uint8Array(received);
-            let offset = 0;
-            for (const chunk of chunks) {
-                bytes.set(chunk, offset);
-                offset += chunk.length;
-            }
+            const downloaded = await readAll(response.body, progress, expected);
+            const bytes = await sqliteBytes(downloaded, manifest);
 
             const directory = await catalogDirectory();
             await writeFile(directory, databaseName, bytes);
@@ -187,6 +162,118 @@ function startWorker() {
     };
 
     return readyPromise;
+}
+
+async function readAll(stream, progress, expected) {
+    const reader = stream.getReader();
+    const chunks = [];
+    let received = 0;
+    let reportedAt = 0;
+    const total = expected > 0 ? expected : 0;
+    while (true) {
+        const step = await reader.read();
+        if (step.done)
+            break;
+
+        chunks.push(step.value);
+        received += step.value.length;
+        const now = performance.now();
+        if (progress && (received === total || now - reportedAt >= 100)) {
+            reportedAt = now;
+            await progress.invokeMethodAsync("Report", received, total);
+        }
+    }
+
+    if (progress)
+        await progress.invokeMethodAsync("Report", received, total);
+
+    const bytes = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return bytes;
+}
+
+async function sqliteBytes(downloaded, manifest) {
+    const encoding = String(manifest.encoding || "").trim().toLowerCase();
+    if (!encoding) {
+        if (manifest.sha256)
+            await requireHash(downloaded, manifest.sha256, "The database");
+        return downloaded;
+    }
+    if (encoding !== "gzip")
+        throw new Error("The catalog compression is not supported.");
+
+    const sqlite = await expandGzip(downloaded, manifest);
+    if (!isSqlite(sqlite))
+        throw new Error("The database is not a SQLite file.");
+    if (Number(manifest.bytes) > 0 && sqlite.length !== Number(manifest.bytes))
+        throw new Error("The database size does not match the catalog.");
+    await requireHash(sqlite, manifest.sha256, "The database");
+    return sqlite;
+}
+
+async function expandGzip(downloaded, manifest) {
+    const expected = String(manifest.compressedSha256 || "").trim();
+    if (!expected)
+        throw new Error("The catalog is missing the compressed database hash.");
+
+    const actual = await sha256Hex(downloaded);
+    if (actual === expected.toLowerCase())
+        return await gunzip(downloaded);
+
+    // fetch removes Content-Encoding, so a host that gzips the response yields the sqlite bytes.
+    if (isSqlite(downloaded))
+        return downloaded;
+
+    throw new Error("The compressed database does not match the catalog.");
+}
+
+async function gunzip(bytes) {
+    if (typeof DecompressionStream !== "function")
+        throw new Error("This browser cannot expand the database.");
+
+    try {
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        return await readAll(stream);
+    } catch (error) {
+        throw new Error("The database could not be expanded.");
+    }
+}
+
+function isSqlite(bytes) {
+    const mark = "SQLite format 3";
+    if (!bytes || bytes.length < 16)
+        return false;
+    for (let index = 0; index < mark.length; index++) {
+        if (bytes[index] !== mark.charCodeAt(index))
+            return false;
+    }
+    return bytes[15] === 0;
+}
+
+async function requireHash(bytes, expected, label) {
+    const hash = String(expected || "").trim();
+    if (!hash)
+        throw new Error(label + " has no catalog hash.");
+
+    const actual = await sha256Hex(bytes);
+    if (actual !== hash.toLowerCase())
+        throw new Error(label + " does not match the catalog.");
+}
+
+async function sha256Hex(bytes) {
+    if (!globalThis.crypto || !crypto.subtle)
+        throw new Error("This browser cannot check the database.");
+
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const view = new Uint8Array(digest);
+    let hex = "";
+    for (let index = 0; index < view.length; index++)
+        hex += view[index].toString(16).padStart(2, "0");
+    return hex;
 }
 
 async function catalogDirectory() {
