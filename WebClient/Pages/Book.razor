@@ -1,6 +1,7 @@
 @page "/books/{Code}"
 @inject LabelingDatabase Db
 @inject DatabaseCatalog Databases
+@inject TagCatalog Catalog
 @inject NavigationManager Nav
 
 <PageTitle>@(book?.Name ?? Code)</PageTitle>
@@ -84,7 +85,7 @@ else
             @if (line.Verse is BibleVerseRow verse)
             {
                 <div @key="@(line.Key)">
-                    <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" Topics="@(verse.Topics)" />
+                    <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" ShowTopics="@(false)" GroupParents="@(true)" Index="@(Catalog.Index)" TagsById="@(Catalog.TagsById)" />
                 </div>
             }
             else

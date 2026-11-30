@@ -65,20 +65,19 @@ public sealed class VerseFilterSqlTests
             WHERE v.Id IN (
                         SELECT a.VerseId
                         FROM VerseTopicAnswers a
-                        INNER JOIN Topics topic ON topic.Id = a.TopicId
-                        WHERE topic.Code = 'LiteraryForm'
-                          AND topic.Kind = 'Choice'
-                          AND a.OptionId = 32
-                          AND CAST(a.Probability AS REAL) = (
-                            SELECT MAX(CAST(b.Probability AS REAL))
-                            FROM VerseTopicAnswers b
-                            WHERE b.VerseId = a.VerseId AND b.TopicId = a.TopicId
-                          )
+                        INNER JOIN (
+                          SELECT VerseId, MAX(CAST(Probability AS REAL)) AS MaxP
+                          FROM VerseTopicAnswers
+                          WHERE TopicId = 7
+                          GROUP BY VerseId
+                        ) w ON w.VerseId = a.VerseId
+                        WHERE a.TopicId = 7 AND a.OptionId = 32
+                          AND CAST(a.Probability AS REAL) = w.MaxP
                     )
             """,
             sql);
         AssertUncorrelated(sql);
-        Assert.Contains("MAX(", sql, StringComparison.OrdinalIgnoreCase);
+        AssertWinnerJoin(sql, 7, 32);
         Assert.DoesNotContain("NOT EXISTS", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SortOrder", sql, StringComparison.Ordinal);
     }
@@ -96,8 +95,8 @@ public sealed class VerseFilterSqlTests
         Assert.Contains("a.OptionId = 29", narrative, StringComparison.Ordinal);
         Assert.DoesNotContain("a.OptionId = 29", poetry, StringComparison.Ordinal);
         Assert.DoesNotContain("a.OptionId = 32", narrative, StringComparison.Ordinal);
-        Assert.Contains("MAX(", poetry, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("MAX(", narrative, StringComparison.OrdinalIgnoreCase);
+        AssertWinnerJoin(poetry, 7, 32);
+        AssertWinnerJoin(narrative, 7, 29);
     }
 
     [Fact]
@@ -134,20 +133,19 @@ public sealed class VerseFilterSqlTests
               AND v.Id IN (
                         SELECT a.VerseId
                         FROM VerseTopicAnswers a
-                        INNER JOIN Topics topic ON topic.Id = a.TopicId
-                        WHERE topic.Code = 'LiteraryForm'
-                          AND topic.Kind = 'Choice'
-                          AND a.OptionId = 32
-                          AND CAST(a.Probability AS REAL) = (
-                            SELECT MAX(CAST(b.Probability AS REAL))
-                            FROM VerseTopicAnswers b
-                            WHERE b.VerseId = a.VerseId AND b.TopicId = a.TopicId
-                          )
+                        INNER JOIN (
+                          SELECT VerseId, MAX(CAST(Probability AS REAL)) AS MaxP
+                          FROM VerseTopicAnswers
+                          WHERE TopicId = 7
+                          GROUP BY VerseId
+                        ) w ON w.VerseId = a.VerseId
+                        WHERE a.TopicId = 7 AND a.OptionId = 32
+                          AND CAST(a.Probability AS REAL) = w.MaxP
                     )
             """,
             sql);
         AssertUncorrelated(sql);
-        Assert.Contains("MAX(", sql, StringComparison.OrdinalIgnoreCase);
+        AssertWinnerJoin(sql, 7, 32);
         Assert.DoesNotContain("NOT EXISTS", sql, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -169,13 +167,31 @@ public sealed class VerseFilterSqlTests
     }
 
     [Fact]
+    public void NoulPredicates_ShareTopicMathCutoffs()
+    {
+        Assert.Equal(TopicAnswerSql.NoulPredicate("Yes"), "a.OptionId IS NULL AND a.Probability >= " + TopicDisplay.Number(TopicMath.YesAt));
+        Assert.Equal(TopicAnswerSql.NoulPredicate("No"), "a.OptionId IS NULL AND a.Probability <= " + TopicDisplay.Number(TopicMath.NoAt));
+        Assert.Equal(
+            TopicAnswerSql.NoulPredicate("Ambiguous"),
+            "a.OptionId IS NULL AND a.Probability > " + TopicDisplay.Number(TopicMath.NoAt)
+            + " AND a.Probability < " + TopicDisplay.Number(TopicMath.YesAt));
+        Assert.Equal("Yes", TopicMath.NoulLabel(TopicMath.YesAt));
+        Assert.Equal("No", TopicMath.NoulLabel(TopicMath.NoAt));
+        Assert.Equal("Ambiguous", TopicMath.NoulLabel((TopicMath.NoAt + TopicMath.YesAt) / 2));
+        Assert.Contains(TopicAnswerSql.NoulPredicate("Yes")!, VerseIdSql.Note, StringComparison.Ordinal);
+        Assert.Contains(">= " + TopicAnswerSql.YesLiteral, VerseIdSql.Note, StringComparison.Ordinal);
+        Assert.Contains("<= " + TopicAnswerSql.NoLiteral, VerseIdSql.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_NoulCutoffs_KeepYesNoAmbiguousPredicates()
     {
         var selection = new TagFilterSelection();
         selection.TopicAnswers["Israelite"] = "Yes";
         var yes = VerseFilterSql.Write(selection, [], [Israelite]);
-        Assert.Contains("topic.Kind = 'Noul'", yes, StringComparison.Ordinal);
+        Assert.Contains("a.TopicId = 1", yes, StringComparison.Ordinal);
         Assert.Contains("a.OptionId IS NULL AND a.Probability >= 0.7", yes, StringComparison.Ordinal);
+        Assert.DoesNotContain("INNER JOIN Topics", yes, StringComparison.Ordinal);
         AssertUncorrelated(yes);
 
         selection.TopicAnswers["Israelite"] = "No";
@@ -190,7 +206,7 @@ public sealed class VerseFilterSqlTests
     }
 
     [Fact]
-    public void Write_ScoreOption_UsesWinnerMax()
+    public void Write_ScoreOption_UsesGroupedMaxJoin()
     {
         var selection = new TagFilterSelection();
         selection.TopicAnswers["Intensity"] = "High";
@@ -204,19 +220,19 @@ public sealed class VerseFilterSqlTests
             WHERE v.Id IN (
                         SELECT a.VerseId
                         FROM VerseTopicAnswers a
-                        INNER JOIN Topics topic ON topic.Id = a.TopicId
-                        WHERE topic.Code = 'Intensity'
-                          AND topic.Kind = 'Score'
-                          AND a.OptionId = 10
-                          AND CAST(a.Probability AS REAL) = (
-                            SELECT MAX(CAST(b.Probability AS REAL))
-                            FROM VerseTopicAnswers b
-                            WHERE b.VerseId = a.VerseId AND b.TopicId = a.TopicId
-                          )
+                        INNER JOIN (
+                          SELECT VerseId, MAX(CAST(Probability AS REAL)) AS MaxP
+                          FROM VerseTopicAnswers
+                          WHERE TopicId = 4
+                          GROUP BY VerseId
+                        ) w ON w.VerseId = a.VerseId
+                        WHERE a.TopicId = 4 AND a.OptionId = 10
+                          AND CAST(a.Probability AS REAL) = w.MaxP
                     )
             """,
             sql);
         AssertUncorrelated(sql);
+        AssertWinnerJoin(sql, 4, 10);
         Assert.DoesNotContain("NOT EXISTS", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("a.Probability >=", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("a.Probability <=", sql, StringComparison.Ordinal);
@@ -235,23 +251,47 @@ public sealed class VerseFilterSqlTests
         Assert.Contains("a.OptionId = 9", low, StringComparison.Ordinal);
         Assert.DoesNotContain("a.OptionId = 9", high, StringComparison.Ordinal);
         Assert.DoesNotContain("a.OptionId = 10", low, StringComparison.Ordinal);
-        Assert.Contains("MAX(", high, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("MAX(", low, StringComparison.OrdinalIgnoreCase);
+        AssertWinnerJoin(high, 4, 10);
+        AssertWinnerJoin(low, 4, 9);
     }
 
     [Fact]
-    public void Write_ScoreOptionRange_KeepsWinnerAndProbabilityBounds()
+    public void ApplyQuery_StripsLeftoverOptionRangeFromHelperUrl()
+    {
+        var selection = new TagFilterSelection();
+        var changed = selection.ApplyQuery(
+            null,
+            null,
+            null,
+            null,
+            ["Intensity:High|>=0.4", "LiteraryForm:Poetry / wisdom|0.4..0.9"],
+            [],
+            new Dictionary<int, VerseTagRow>(),
+            [Intensity, LiteraryForm]);
+
+        Assert.True(changed);
+        Assert.Equal("High", selection.TopicAnswers["Intensity"]);
+        Assert.Equal("Poetry / wisdom", selection.TopicAnswers["LiteraryForm"]);
+        Assert.Equal(
+            "analyze?topics=LiteraryForm%3APoetry%20%2F%20wisdom&topics=Intensity%3AHigh",
+            selection.Href("analyze", [], [LiteraryForm, Intensity]));
+    }
+
+    [Fact]
+    public void Write_ScoreOptionRange_IgnoresLeftoverBounds()
     {
         var selection = new TagFilterSelection();
         selection.TopicAnswers["Intensity"] = "High|>=0.4";
 
         var sql = VerseFilterSql.Write(selection, [], [Intensity]);
 
-        Assert.Contains("topic.Kind = 'Score'", sql, StringComparison.Ordinal);
+        Assert.Contains("a.TopicId = 4", sql, StringComparison.Ordinal);
         Assert.Contains("a.OptionId = 10", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("a.Probability >= 0.4", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("a.Probability >= 0.4", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("a.Probability >=", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("a.Probability <=", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("NOT EXISTS", sql, StringComparison.OrdinalIgnoreCase);
+        AssertWinnerJoin(sql, 4, 10);
         AssertUncorrelated(sql);
     }
 
@@ -266,6 +306,7 @@ public sealed class VerseFilterSqlTests
             "v.Id",
             new TopicCountConstraint
             {
+                TopicId = 7,
                 Code = "LiteraryForm",
                 Kind = TopicKinds.Choice,
                 Answer = "Poetry / wisdom",
@@ -273,11 +314,13 @@ public sealed class VerseFilterSqlTests
             });
 
         var text = sql.ToString();
-        Assert.Contains("MAX(", text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SortOrder", text, StringComparison.Ordinal);
         Assert.DoesNotContain("NOT EXISTS", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("EXISTS (", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("INNER JOIN Topics", text, StringComparison.Ordinal);
         Assert.Contains("a.OptionId = ?", text, StringComparison.Ordinal);
-        Assert.Equal(["LiteraryForm", TopicKinds.Choice, 32], parameters);
+        AssertWinnerJoin(text, 7, null);
+        Assert.Equal<object>([32], parameters);
     }
 
     [Fact]
@@ -291,23 +334,39 @@ public sealed class VerseFilterSqlTests
             "v.Id",
             new TopicCountConstraint
             {
+                TopicId = 4,
                 Code = "Intensity",
                 Kind = TopicKinds.Score,
                 Answer = "High",
                 OptionId = 10,
-                MinProbability = 0.4,
             });
 
         var text = sql.ToString();
-        Assert.Contains("MAX(", text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SortOrder", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("EXISTS (", text, StringComparison.Ordinal);
         Assert.Contains("a.OptionId = ?", text, StringComparison.Ordinal);
-        Assert.Contains("a.Probability >= ?", text, StringComparison.Ordinal);
-        Assert.Equal(["Intensity", TopicKinds.Score, 10, 0.4], parameters);
+        Assert.DoesNotContain("a.Probability >= ?", text, StringComparison.Ordinal);
+        AssertWinnerJoin(text, 4, null);
+        Assert.Equal<object>([10], parameters);
     }
 
     static void AssertSql(string expected, string actual) =>
         Assert.Equal(expected.Replace("\r\n", "\n", StringComparison.Ordinal), actual);
+
+    static void AssertWinnerJoin(string sql, int topicId, int? optionId)
+    {
+        var id = topicId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Contains("MAX(CAST(Probability AS REAL)) AS MaxP", sql, StringComparison.Ordinal);
+        Assert.Contains("GROUP BY VerseId", sql, StringComparison.Ordinal);
+        Assert.Contains("CAST(a.Probability AS REAL) = w.MaxP", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE TopicId = " + id, sql, StringComparison.Ordinal);
+        Assert.Contains("a.TopicId = " + id, sql, StringComparison.Ordinal);
+        if (optionId is int option)
+            Assert.Contains("a.OptionId = " + option.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("INNER JOIN Topics", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("b.VerseId = a.VerseId", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("SELECT MAX(CAST(b.Probability AS REAL))", sql, StringComparison.Ordinal);
+    }
 
     static void AssertUncorrelated(string sql)
     {

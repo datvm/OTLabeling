@@ -10,10 +10,6 @@ export async function beforeStart() {
             return database.query(sql, params);
         },
 
-        verseIds(sql) {
-            return database.verseIds(sql);
-        },
-
         async copyText(text) {
             const value = String(text ?? "");
             try {
@@ -112,10 +108,6 @@ function startWorker() {
         query(sql, params) {
             const list = params && typeof params.length === "number" ? Array.from(params) : [];
             return call("query", { sql, params: list });
-        },
-
-        verseIds(sql) {
-            return call("verseIds", { sql });
         },
 
         open(bytes) {

@@ -40,6 +40,7 @@ public partial class Book
 
         try
         {
+            await Catalog.LoadAsync();
             if (!sameBook)
             {
                 book = null;
@@ -92,17 +93,6 @@ public partial class Book
             ? await Db.GetVersesAsync(book.Id, number)
             : await Db.GetVersesAsync(book.Id);
         var list = rows.ToList();
-        var ids = new List<int>(list.Count);
-        foreach (var verse in list)
-            ids.Add(verse.Id);
-
-        var chips = await Db.GetTopicChipsByVerseAsync(ids);
-        foreach (var verse in list)
-        {
-            if (chips.TryGetValue(verse.Id, out var verseChips))
-                verse.Topics = verseChips;
-        }
-
         lines = BuildLines(list);
         verses = list;
     }

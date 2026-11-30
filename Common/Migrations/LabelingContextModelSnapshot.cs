@@ -366,6 +366,8 @@ namespace Common.Migrations
                     b.HasIndex(new[] { "TopicId", "Probability" }, "IX_VerseTopicAnswers_TopicId_Probability_Noul")
                         .HasFilter("\"OptionId\" IS NULL");
 
+                    b.HasIndex(new[] { "TopicId", "VerseId", "Probability" }, "IX_VerseTopicAnswers_TopicId_VerseId_Probability");
+
                     b.HasIndex(new[] { "VerseId", "TopicId" }, "IX_VerseTopicAnswers_VerseId_TopicId");
 
                     b.HasIndex(new[] { "VerseId", "TopicId" }, "IX_VerseTopicAnswers_VerseId_TopicId_Noul")

@@ -2,10 +2,12 @@ namespace WebClient.Data;
 
 public static class VerseIdSql
 {
-    public const string Note =
-        """
-        Return a VerseId column. Run one SELECT, or one WITH that ends in SELECT.
+    public static readonly string Note =
+        $"""
+        Intention
+        Return one SQLite SELECT, or one WITH that ends in SELECT. The result must include a VerseId column of matching BibleVerses.Id values. Run one statement.
 
+        Schema
         Topics.Kind is Noul, Score, or Choice.
         Topics holds the question: Code, Title, Kind, Question, and Note. Note may be empty.
         TopicOptions holds Score levels and Choice options. Noul topics have no TopicOptions rows.
@@ -13,12 +15,13 @@ public static class VerseIdSql
         VerseTopicAnswers holds the probabilities. One row is one probability.
         Probability is text for a number from 0 to 1, such as 0.9.
         OptionId is null for a Noul answer. A verse has one Noul row per topic.
-        OptionId is a TopicOptions id for a Score or Choice answer. A verse has one row per option per topic.
-        Yes is a Noul Probability >= 0.7.
-        No is a Noul Probability <= 0.3.
-        Ambiguous is a Noul Probability > 0.3 and Probability < 0.7.
+        OptionId is a TopicOptions id for a Score or Choice answer. A verse has one row per option per topic. Choice and Score store the full vector in VerseTopicAnswers.
+        Yes is a Noul Probability >= {TopicAnswerSql.YesLiteral}.
+        No is a Noul Probability <= {TopicAnswerSql.NoLiteral}.
+        Ambiguous is a Noul Probability > {TopicAnswerSql.NoLiteral} and Probability < {TopicAnswerSql.YesLiteral}.
         A Score display value is the sum of SortOrder times Probability for that verse and topic. It is not a column.
         A winning Choice or Score option is the TopicOptions row with the highest Probability for that verse and topic. Equal probabilities can match more than one option. It is not a column.
+        Look up Topics.Id from Code. Look up TopicOptions.Id from Text.
 
         A tag includes its descendants. VerseTagParents.TagId is the child and ParentTagId is the parent.
         Quote BookOrderItems."Order". The English book order code is ENG.
@@ -36,6 +39,54 @@ public static class VerseIdSql
         VerseTagMappings: Id, VerseId, VerseTagId, TagIndex
         VerseTagParents: Id, TagId, ParentTagId
         VerseTopicAnswers: Id, VerseId, TopicId, OptionId, Probability
+
+        Examples
+        Wrap a topic filter as v.Id IN (SELECT a.VerseId ...). Key Choice and Score winners with a grouped MAX join on TopicId.
+
+        HasFearNot (Noul), Yes:
+
+        SELECT v.Id AS VerseId
+        FROM BibleVerses v
+        WHERE v.Id IN (
+                    SELECT a.VerseId
+                    FROM VerseTopicAnswers a
+                    WHERE a.TopicId = 12
+                      AND {TopicAnswerSql.NoulPredicate("Yes")}
+                )
+
+        LiteraryForm (Choice), winning option Poetry / wisdom:
+
+        SELECT v.Id AS VerseId
+        FROM BibleVerses v
+        WHERE v.Id IN (
+                    SELECT a.VerseId
+                    FROM VerseTopicAnswers a
+                    INNER JOIN (
+                      SELECT VerseId, MAX(CAST(Probability AS REAL)) AS MaxP
+                      FROM VerseTopicAnswers
+                      WHERE TopicId = 11
+                      GROUP BY VerseId
+                    ) w ON w.VerseId = a.VerseId
+                    WHERE a.TopicId = 11 AND a.OptionId = 32
+                      AND CAST(a.Probability AS REAL) = w.MaxP
+                )
+
+        MessianicIntensity (Score), winning option Strong and prominent:
+
+        SELECT v.Id AS VerseId
+        FROM BibleVerses v
+        WHERE v.Id IN (
+                    SELECT a.VerseId
+                    FROM VerseTopicAnswers a
+                    INNER JOIN (
+                      SELECT VerseId, MAX(CAST(Probability AS REAL)) AS MaxP
+                      FROM VerseTopicAnswers
+                      WHERE TopicId = 5
+                      GROUP BY VerseId
+                    ) w ON w.VerseId = a.VerseId
+                    WHERE a.TopicId = 5 AND a.OptionId = 4
+                      AND CAST(a.Probability AS REAL) = w.MaxP
+                )
         """;
 
     public static string? Rejection(string? source)

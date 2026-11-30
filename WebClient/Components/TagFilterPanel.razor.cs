@@ -7,11 +7,6 @@ namespace WebClient.Components;
 public partial class TagFilterPanel
 {
     static readonly string[] Testaments = [BibleBookRow.OldTestament, BibleBookRow.NewTestament];
-    // TopicAnswerSql: No is <= 0.3, Yes is >= 0.7, and the middle band is between.
-    const double NoulNo = 0.3;
-    const double NoulYes = 0.7;
-
-    static readonly string[] TopicChoices = ["Yes", "No", "None"];
 
     [Parameter, EditorRequired]
     public TagFilterSelection Selection { get; set; } = null!;
@@ -34,9 +29,6 @@ public partial class TagFilterPanel
     [Parameter]
     public bool ShowCountNote { get; set; } = true;
 
-    [Parameter]
-    public bool TopicSlider { get; set; }
-
     string TagHint()
     {
         var match = Selection.MatchAnyTag
@@ -48,32 +40,7 @@ public partial class TagFilterPanel
         return match + " A tag stays when it shares those verses. The number is the count of those verses.";
     }
 
-    string TopicHelp() => TopicSlider ? SliderTopicHelp() : RadioTopicHelp();
-
-    string RadioTopicHelp()
-    {
-        var kinds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var topic in Topics.Topics)
-            kinds.Add(topic.Kind);
-
-        if (kinds.Count == 1 && kinds.Contains(TopicKinds.Noul))
-            return "Yes or No keeps verses with that answer. None leaves the topic out. Each chosen topic must match.";
-
-        var parts = new List<string>();
-        if (kinds.Contains(TopicKinds.Noul))
-            parts.Add("Yes or No keeps verses with that Noul answer.");
-
-        if (kinds.Contains(TopicKinds.Score))
-            parts.Add("A Score option keeps verses where that level is the winner.");
-
-        if (kinds.Contains(TopicKinds.Choice))
-            parts.Add("A Choice option keeps verses whose winning choice is that option.");
-
-        parts.Add("None leaves the topic out. Each chosen topic must match.");
-        return string.Join(' ', parts);
-    }
-
-    string SliderTopicHelp()
+    string TopicHelp()
     {
         var kinds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var topic in Topics.Topics)
@@ -93,10 +60,10 @@ public partial class TagFilterPanel
         return string.Join(' ', parts);
     }
 
-    string NoulSliderHelp()
+    static string NoulSliderHelp()
     {
-        var no = TopicDisplay.Number(NoulNo);
-        var yes = TopicDisplay.Number(NoulYes);
+        var no = TopicDisplay.Number(TopicMath.NoAt);
+        var yes = TopicDisplay.Number(TopicMath.YesAt);
         return "Drag from 0 to 1. No is " + no + " or below, values between " + no + " and " + yes + " keep the middle answers, and Yes is " + yes + " or above. The buttons set " + no + " and " + yes + ".";
     }
 
@@ -147,67 +114,34 @@ public partial class TagFilterPanel
         Changed.InvokeAsync();
     }
 
-    string TopicChoice(string code) =>
-        Selection.TopicAnswers.TryGetValue(code, out var answer) ? answer : "None";
-
     string TopicChoiceLabel(TopicRow topic)
     {
         var choice = TopicChoice(topic.Code);
         if (topic.Kind is TopicKinds.Score or TopicKinds.Choice
-            && TopicOptionFilter.TryParse(choice, topic, out var option, out var min, out var max)
+            && TopicOptionFilter.TryParse(choice, topic, out var option)
             && option is not null)
-            return TopicOptionFilter.Describe(option.Text, min, max);
+            return option.Text;
 
         return choice;
     }
 
-    static string OptionLabel(TopicRow topic, int index)
-    {
-        var option = topic.Options[index];
-        if (topic.Kind == TopicKinds.Score)
-            return option.SortOrder.ToString(System.Globalization.CultureInfo.InvariantCulture) + ". " + option.Text;
-
-        return option.Text;
-    }
+    string TopicChoice(string code) =>
+        Selection.TopicAnswers.TryGetValue(code, out var answer) ? answer : "None";
 
     string SelectedOption(TopicRow topic)
     {
         if (!Selection.TopicAnswers.TryGetValue(topic.Code, out var stored))
             return "None";
 
-        if (!TopicOptionFilter.TryParse(stored, topic, out var option, out _, out _) || option is null)
+        if (!TopicOptionFilter.TryParse(stored, topic, out var option) || option is null)
             return "None";
 
         return option.Text;
     }
 
-    void SetOption(TopicRow topic, string choice)
+    void RemoveTopic(string code)
     {
-        if (choice == "None")
-        {
-            Selection.TopicAnswers.Remove(topic.Code);
-            Changed.InvokeAsync();
-            return;
-        }
-
-        var option = topic.Options.FirstOrDefault(item =>
-            item.Text.Equals(choice, StringComparison.OrdinalIgnoreCase));
-        if (option is null)
-            return;
-
-        Selection.TopicAnswers[topic.Code] = option.Text;
-        Changed.InvokeAsync();
-    }
-
-    void RemoveTopic(string code) => SetTopic(code, "None");
-
-    void SetTopic(string code, string choice)
-    {
-        if (choice == "None")
-            Selection.TopicAnswers.Remove(code);
-        else
-            Selection.TopicAnswers[code] = choice;
-
+        Selection.TopicAnswers.Remove(code);
         Changed.InvokeAsync();
     }
 
@@ -217,20 +151,10 @@ public partial class TagFilterPanel
     void OnTopicSlider(TopicRow topic, TopicSliderValue value)
     {
         if (value.Choice == "None")
-        {
             Selection.TopicAnswers.Remove(topic.Code);
-            Changed.InvokeAsync();
-            return;
-        }
-
-        if (topic.Kind == TopicKinds.Noul)
-        {
+        else
             Selection.TopicAnswers[topic.Code] = value.Choice;
-            Changed.InvokeAsync();
-            return;
-        }
 
-        Selection.TopicAnswers[topic.Code] = value.Choice;
         Changed.InvokeAsync();
     }
 

@@ -6,9 +6,8 @@ namespace WebClient.Components;
 
 public partial class TopicFilterSlider
 {
-    // TopicAnswerSql: No is <= 0.3, Yes is >= 0.7, and the middle band is between.
-    const double NoulNo = 0.3;
-    const double NoulYes = 0.7;
+    const double NoulNo = TopicMath.NoAt;
+    const double NoulYes = TopicMath.YesAt;
     const double NoulMiddle = 0.5;
 
     string? noulSliderText;

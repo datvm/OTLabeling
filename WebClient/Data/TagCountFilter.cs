@@ -10,10 +10,9 @@ public sealed class TagCountFilter
 
 public sealed class TopicCountConstraint
 {
+    public required int TopicId { get; init; }
     public required string Code { get; init; }
     public string Kind { get; init; } = TopicKinds.Noul;
     public required string Answer { get; init; }
     public int? OptionId { get; init; }
-    public double? MinProbability { get; init; }
-    public double? MaxProbability { get; init; }
 }

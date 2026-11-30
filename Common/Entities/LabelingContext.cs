@@ -96,6 +96,7 @@ public class LabelingContext(DbContextOptions<LabelingContext> options) : DbCont
             entity.HasIndex(answer => new { answer.TopicId, answer.Probability }, "IX_VerseTopicAnswers_TopicId_Probability_Noul")
                 .HasFilter("\"OptionId\" IS NULL");
             entity.HasIndex(answer => new { answer.TopicId, answer.OptionId, answer.Probability }, "IX_VerseTopicAnswers_TopicId_OptionId_Probability");
+            entity.HasIndex(answer => new { answer.TopicId, answer.VerseId, answer.Probability }, "IX_VerseTopicAnswers_TopicId_VerseId_Probability");
             entity.HasIndex(answer => new { answer.VerseId, answer.TopicId }, "IX_VerseTopicAnswers_VerseId_TopicId");
             entity.HasOne<BibleVerse>()
                 .WithMany()

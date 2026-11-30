@@ -45,21 +45,21 @@ else
                 }
             </p>
         }
-        @if (verses is not null)
+        @if (versesReady)
         {
             <p class="page-meta">
-                <span>@(verses.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)) verses</span>
+                <span>@(matchCount.ToString(System.Globalization.CultureInfo.InvariantCulture)) verses</span>
             </p>
         }
     </header>
 
-    @if (verses is null)
+    @if (!versesReady)
     {
         <p class="status-line" role="status">
             <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading verses...
         </p>
     }
-    else if (verses.Count == 0)
+    else if (matchCount == 0)
     {
         <p class="status-line">This tag has no verses.</p>
     }

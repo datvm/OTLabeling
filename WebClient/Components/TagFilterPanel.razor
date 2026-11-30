@@ -154,63 +154,11 @@
                             var topicCode = topic.Code;
                             var topicId = topic.Id;
                             <div class="mb-2">
-                                @if (TopicSlider)
-                                {
-                                    <TopicFilterSlider @key="@(topicCode)"
-                                                       Topic="@(topic)"
-                                                       Choice="@(SliderChoice(topic))"
-                                                       ControlId="@($"topic-filter-{topicId}")"
-                                                       ValueChanged="@((TopicSliderValue value) => OnTopicSlider(topic, value))" />
-                                }
-                                else
-                                {
-                                    <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
-                                    @if (topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice)
-                                    {
-                                        @if (topic.Options.Count == 0)
-                                        {
-                                            <div class="text-secondary">No options</div>
-                                        }
-                                        else
-                                        {
-                                            <div class="d-flex flex-wrap gap-3">
-                                                @for (var index = 0; index < topic.Options.Count; index++)
-                                                {
-                                                    var optionIndex = index;
-                                                    var selected = topic.Options[optionIndex].Text;
-                                                    var optionLabel = OptionLabel(topic, optionIndex);
-                                                    <div class="form-check mb-0">
-                                                        <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-o{optionIndex}")"
-                                                               checked="@(SelectedOption(topic) == selected)"
-                                                               @onchange="@(() => SetOption(topic, selected))" />
-                                                        <label class="form-check-label" for="@($"topic-filter-{topicId}-o{optionIndex}")">@(optionLabel)</label>
-                                                    </div>
-                                                }
-                                                <div class="form-check mb-0">
-                                                    <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-none")"
-                                                           checked="@(SelectedOption(topic) == "None")"
-                                                           @onchange="@(() => SetOption(topic, "None"))" />
-                                                    <label class="form-check-label" for="@($"topic-filter-{topicId}-none")">None</label>
-                                                </div>
-                                            </div>
-                                        }
-                                    }
-                                    else if (topic.Kind == TopicKinds.Noul)
-                                    {
-                                        <div class="d-flex gap-3">
-                                            @foreach (var choice in TopicChoices)
-                                            {
-                                                var selected = choice;
-                                                <div class="form-check mb-0">
-                                                    <input class="form-check-input" type="radio" name="@($"topic-filter-{topicId}")" id="@($"topic-filter-{topicId}-{selected}")"
-                                                           checked="@(TopicChoice(topicCode) == selected)"
-                                                           @onchange="@(() => SetTopic(topicCode, selected))" />
-                                                    <label class="form-check-label" for="@($"topic-filter-{topicId}-{selected}")">@(selected)</label>
-                                                </div>
-                                            }
-                                        </div>
-                                    }
-                                }
+                                <TopicFilterSlider @key="@(topicCode)"
+                                                   Topic="@(topic)"
+                                                   Choice="@(SliderChoice(topic))"
+                                                   ControlId="@($"topic-filter-{topicId}")"
+                                                   ValueChanged="@((TopicSliderValue value) => OnTopicSlider(topic, value))" />
                             </div>
                         }
                     </div>

@@ -132,12 +132,15 @@ public sealed class TopicProbabilityShare
 
 public static class TopicMath
 {
+    public const double YesAt = 0.7;
+    public const double NoAt = 0.3;
+
     public static string NoulLabel(double probability)
     {
-        if (probability >= 0.7)
+        if (probability >= YesAt)
             return "Yes";
 
-        if (probability <= 0.3)
+        if (probability <= NoAt)
             return "No";
 
         return "Ambiguous";
@@ -188,8 +191,6 @@ public sealed class TopicVerseQuery
     public string Kind { get; init; } = TopicKinds.Noul;
     public string Answer { get; init; } = "";
     public int? OptionId { get; init; }
-    public double? MinProbability { get; init; }
-    public double? MaxProbability { get; init; }
 }
 
 public sealed class TopicChapterCountRow

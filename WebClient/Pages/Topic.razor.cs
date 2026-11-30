@@ -15,12 +15,6 @@ public partial class Topic
     [SupplyParameterFromQuery(Name = "option")]
     public string? RequestedOption { get; set; }
 
-    [SupplyParameterFromQuery(Name = "min")]
-    public string? RequestedMin { get; set; }
-
-    [SupplyParameterFromQuery(Name = "max")]
-    public string? RequestedMax { get; set; }
-
     const int ChapterVerseBudget = 200;
 
     TopicRow? topic;
@@ -36,8 +30,6 @@ public partial class Topic
     string? loadedCode;
     string answer = "Yes";
     string optionText = "";
-    string minText = "";
-    string maxText = "";
     string filterKey = "";
     int loadVersion;
     int matchCount;
@@ -85,13 +77,6 @@ public partial class Topic
                 return;
             }
 
-            if (filter.Error is not null)
-            {
-                error = filter.Error;
-                loadedCode = null;
-                return;
-            }
-
             if (sameTopic && filterKey == filter.Key)
                 return;
 
@@ -100,8 +85,6 @@ public partial class Topic
             filterKey = filter.Key;
             answer = filter.Answer;
             optionText = filter.Answer;
-            minText = filter.MinText;
-            maxText = filter.MaxText;
             activeQuery = filter.Query;
             ResetVerses();
             if (!filter.LoadVerses)
@@ -152,12 +135,7 @@ public partial class Topic
     string EmptyText()
     {
         if (topic?.Kind is TopicKinds.Score or TopicKinds.Choice)
-        {
-            if (minText.Length > 0 || maxText.Length > 0)
-                return "No verses have this winner confidence for " + optionText + ".";
-
             return "No verses have " + optionText + " as the winning answer.";
-        }
 
         return "No verses are " + answer + " for this topic.";
     }
@@ -169,7 +147,7 @@ public partial class Topic
 
         if (topic.Kind is TopicKinds.Score or TopicKinds.Choice)
         {
-            NavigateOption(value.Choice, null, null);
+            NavigateOption(value.Choice);
             return;
         }
 
@@ -185,21 +163,13 @@ public partial class Topic
         Nav.NavigateTo(selected == "Yes" ? path : path + "?answer=" + Uri.EscapeDataString(selected));
     }
 
-    void NavigateOption(string selected, double? low, double? high)
+    void NavigateOption(string selected)
     {
         var path = "topics/" + Uri.EscapeDataString(Code);
-        var parts = new List<string>();
         var first = topic is not null && topic.Options.Count > 0 ? topic.Options[0].Text : null;
-        if (first is null || !selected.Equals(first, StringComparison.Ordinal))
-            parts.Add("option=" + Uri.EscapeDataString(selected));
-
-        if (low is double minNumber)
-            parts.Add("min=" + Uri.EscapeDataString(TopicDisplay.Number(minNumber)));
-
-        if (high is double maxNumber)
-            parts.Add("max=" + Uri.EscapeDataString(TopicDisplay.Number(maxNumber)));
-
-        var target = parts.Count == 0 ? path : path + "?" + string.Join("&", parts);
+        var target = first is null || !selected.Equals(first, StringComparison.Ordinal)
+            ? path + "?option=" + Uri.EscapeDataString(selected)
+            : path;
         if (string.Equals(Nav.ToBaseRelativePath(Nav.Uri), target, StringComparison.OrdinalIgnoreCase))
             return;
 
@@ -241,41 +211,15 @@ public partial class Topic
         if (option is null)
             return TopicPageFilter.GoBack();
 
-        double? min = null;
-        double? max = null;
-        var minLabel = "";
-        var maxLabel = "";
-        if (!string.IsNullOrWhiteSpace(RequestedMin))
-        {
-            if (!TopicScoreFilter.TryNumber(RequestedMin, out var parsed))
-                return TopicPageFilter.Fail("The minimum probability is not a number.");
-
-            min = parsed;
-            minLabel = TopicDisplay.Number(parsed);
-        }
-
-        if (!string.IsNullOrWhiteSpace(RequestedMax))
-        {
-            if (!TopicScoreFilter.TryNumber(RequestedMax, out var parsed))
-                return TopicPageFilter.Fail("The maximum probability is not a number.");
-
-            max = parsed;
-            maxLabel = TopicDisplay.Number(parsed);
-        }
-
         return new TopicPageFilter
         {
-            Key = row.Kind + ":" + option.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + minLabel + ":" + maxLabel,
+            Key = row.Kind + ":" + option.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Answer = option.Text,
-            MinText = minLabel,
-            MaxText = maxLabel,
             Query = new TopicVerseQuery
             {
                 Kind = row.Kind,
                 Answer = option.Text,
                 OptionId = option.Id,
-                MinProbability = min,
-                MaxProbability = max,
             },
         };
     }
@@ -283,17 +227,12 @@ public partial class Topic
     sealed class TopicPageFilter
     {
         public bool Redirect { get; init; }
-        public string? Error { get; init; }
         public string Key { get; init; } = "";
         public string Answer { get; init; } = "Yes";
-        public string MinText { get; init; } = "";
-        public string MaxText { get; init; } = "";
         public TopicVerseQuery Query { get; init; } = new();
         public bool LoadVerses { get; init; } = true;
 
         public static TopicPageFilter GoBack() => new() { Redirect = true };
-
-        public static TopicPageFilter Fail(string message) => new() { Error = message };
     }
 
     void RebuildRows()
@@ -424,6 +363,21 @@ public partial class Topic
         var verseRows = await Db.GetVersesForTopicAsync(topic.Id, activeQuery, batch);
         if (version != loadVersion)
             return;
+
+        var ids = new List<int>(verseRows.Count);
+        foreach (var verse in verseRows)
+            ids.Add(verse.VerseId);
+
+        var chips = await Db.GetTopicChipsByVerseAsync(ids, [topic.Id]);
+        if (version != loadVersion)
+            return;
+
+        foreach (var verse in verseRows)
+        {
+            verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
+                ? verseChips
+                : [];
+        }
 
         foreach (var group in batch)
             chapterVerses.TryAdd(ChapterKey(group.BookId, group.Chapter), []);

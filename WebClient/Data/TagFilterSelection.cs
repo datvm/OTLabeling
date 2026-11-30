@@ -175,10 +175,10 @@ public sealed class TagFilterSelection
 
             if (topic.Kind is TopicKinds.Score or TopicKinds.Choice)
             {
-                if (!TopicOptionFilter.TryParse(answer, topic, out var option, out var min, out var max) || option is null)
+                if (!TopicOptionFilter.TryParse(answer, topic, out var option) || option is null)
                     continue;
 
-                result[topic.Code] = TopicOptionFilter.Format(option.Text, min, max);
+                result[topic.Code] = option.Text;
                 continue;
             }
 

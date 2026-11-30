@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Common;
+using Microsoft.Data.Sqlite;
 
 const string DatabaseFileName = "labeling.sqlite";
 const string Usage = "Usage: dotnet run --project tools/PublishCatalog -- [--notes \"what changed\"] [--version N]";
@@ -33,6 +34,7 @@ var nextVersion = versionText is null ? ReadVersion(manifestPath) + 1 : version;
 try
 {
     File.Copy(source, sqliteTemp, overwrite: true);
+    AnalyzeSqlite(sqliteTemp);
     var manifest = new CatalogManifest
     {
         Version = nextVersion,
@@ -53,6 +55,22 @@ finally
 }
 
 Console.WriteLine($"Published catalog version {nextVersion} to '{catalogDir}'.");
+
+static void AnalyzeSqlite(string path)
+{
+    var connectionString = new SqliteConnectionStringBuilder
+    {
+        DataSource = path,
+        Mode = SqliteOpenMode.ReadWrite,
+        Pooling = false,
+    }.ToString();
+    using var connection = new SqliteConnection(connectionString);
+    connection.Open();
+    using var command = connection.CreateCommand();
+    command.CommandText = "ANALYZE;";
+    command.CommandTimeout = 0;
+    command.ExecuteNonQuery();
+}
 
 static int ReadVersion(string path)
 {

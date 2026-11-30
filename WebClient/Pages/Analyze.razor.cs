@@ -427,6 +427,8 @@ public partial class Analyze : IAsyncDisposable
                 MatchCount = matchCount,
                 Color = RunColors[(number - 1) % RunColors.Length],
                 BookFilterIds = bookFilterIds,
+                TopicIds = HelperTopicIds(),
+                TopicCodes = HelperTopicCodes(),
             };
             runs.Add(run);
             chartStamp++;
@@ -454,6 +456,34 @@ public partial class Analyze : IAsyncDisposable
         selection.BookIds.CopyTo(ids);
         Array.Sort(ids);
         return ids;
+    }
+
+    int[] HelperTopicIds()
+    {
+        if (selection.TopicAnswers.Count == 0)
+            return [];
+
+        var ids = new List<int>();
+        foreach (var topic in Topics.Topics)
+        {
+            if (selection.TopicAnswers.ContainsKey(topic.Code))
+                ids.Add(topic.Id);
+        }
+
+        return ids.ToArray();
+    }
+
+    string[] HelperTopicCodes()
+    {
+        if (selection.TopicAnswers.Count == 0)
+            return [];
+
+        var codes = new string[selection.TopicAnswers.Count];
+        var index = 0;
+        foreach (var code in selection.TopicAnswers.Keys)
+            codes[index++] = code;
+
+        return codes;
     }
 
     void ShowChartTab()
@@ -2071,28 +2101,9 @@ public partial class Analyze : IAsyncDisposable
         if (version != showVersion)
             return;
 
-        if (Topics.Loaded)
-        {
-            foreach (var verse in verseRows)
-                verse.Topics = Topics.ChipsFor(verse.VerseId).ToList();
-        }
-        else
-        {
-            var ids = new List<int>(verseRows.Count);
-            foreach (var verse in verseRows)
-                ids.Add(verse.VerseId);
-
-            var chips = await Db.GetTopicChipsByVerseAsync(ids);
-            if (version != showVersion)
-                return;
-
-            foreach (var verse in verseRows)
-            {
-                verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
-                    ? verseChips
-                    : [];
-            }
-        }
+        await ApplyTopicChipsAsync(run, verseRows, version);
+        if (version != showVersion)
+            return;
 
         foreach (var group in batch)
             chapterVerses.TryAdd(ChapterKey(group.BookId, group.Chapter), []);
@@ -2102,6 +2113,34 @@ public partial class Analyze : IAsyncDisposable
 
         RebuildRows();
         StateHasChanged();
+    }
+
+    async Task ApplyTopicChipsAsync(AnalyzeRun run, IReadOnlyList<TaggedVerseRow> verseRows, int version)
+    {
+        if (run.TopicIds.Length == 0 && run.TopicCodes.Length == 0)
+        {
+            foreach (var verse in verseRows)
+                verse.Topics = [];
+            return;
+        }
+
+        var ids = new List<int>(verseRows.Count);
+        foreach (var verse in verseRows)
+            ids.Add(verse.VerseId);
+
+        var chips = await Db.GetTopicChipsByVerseAsync(
+            ids,
+            run.TopicIds.Length > 0 ? run.TopicIds : null,
+            run.TopicIds.Length > 0 ? null : run.TopicCodes);
+        if (version != showVersion)
+            return;
+
+        foreach (var verse in verseRows)
+        {
+            verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
+                ? verseChips
+                : [];
+        }
     }
 
     static string ChapterKey(int bookId, int chapter) =>
@@ -2189,6 +2228,8 @@ public partial class Analyze : IAsyncDisposable
         public int MatchCount { get; init; }
         public required string Color { get; init; }
         public int[]? BookFilterIds { get; init; }
+        public int[] TopicIds { get; init; } = [];
+        public string[] TopicCodes { get; init; } = [];
         public List<TopicChapterCountRow>? ChapterCounts { get; set; }
         public Dictionary<string, List<TaggedVerseRow>> ChapterVerses { get; } = new(StringComparer.Ordinal);
         public AnalyzeDocument? Summary { get; set; }
