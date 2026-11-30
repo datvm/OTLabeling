@@ -18,6 +18,22 @@
 }
 else
 {
+    @if (orders.Count > 0)
+    {
+        <div class="choice-row page-actions">
+            <label class="form-label mb-0" for="analyze-order">Order</label>
+            <select id="analyze-order" class="form-select pick" @bind="@(selectedOrder)" @bind:after="@(OnOrderChanged)">
+                @foreach (var order in orders)
+                {
+                    <option value="@(order.Code)">@(order.Name)</option>
+                }
+            </select>
+        </div>
+    }
+    @if (orderError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@(orderError)</div>
+    }
     <div class="form-check mb-3">
         <input class="form-check-input" type="checkbox" id="analyze-query-helper"
                checked="@(queryHelper)"

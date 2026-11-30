@@ -93,6 +93,10 @@ public partial class Analyze : IAsyncDisposable
     string? chartCopyError;
     string? shareCopyMessage;
     IReadOnlyList<string>? appliedQueries;
+    List<BookOrderRow> orders = [];
+    List<BibleBookRow> orderedBooks = [];
+    string selectedOrder = LabelingDatabase.DefaultBookOrderCode;
+    string? orderError;
     bool shareAll;
 
     [SupplyParameterFromQuery(Name = AnalyzeShare.QueryKey)]
@@ -112,6 +116,8 @@ public partial class Analyze : IAsyncDisposable
         databaseReady = true;
         if (!Databases.IsOpen)
             return;
+
+        await LoadOrdersAsync();
 
         if (AnalyzeShare.Queries(RequestedQueries).Count > 0)
             return;
@@ -358,6 +364,62 @@ public partial class Analyze : IAsyncDisposable
             filtersLoading = false;
         }
     }
+
+    async Task LoadOrdersAsync()
+    {
+        try
+        {
+            orders = (await Db.GetBookOrdersAsync()).ToList();
+            var english = orders.FirstOrDefault(order => order.Code == LabelingDatabase.DefaultBookOrderCode);
+            selectedOrder = english?.Code ?? orders.FirstOrDefault()?.Code ?? selectedOrder;
+            await ApplyOrderAsync();
+            orderError = null;
+        }
+        catch (Exception ex)
+        {
+            orderError = ex.Message;
+        }
+    }
+
+    async Task ApplyOrderAsync()
+    {
+        await Catalog.LoadBookNamesAsync();
+        IReadOnlyList<BibleBookRow> chosen = string.Equals(
+            selectedOrder,
+            LabelingDatabase.DefaultBookOrderCode,
+            StringComparison.OrdinalIgnoreCase)
+            ? Catalog.Books
+            : await Db.GetBooksAsync(selectedOrder);
+        orderedBooks = BookOrderList.WithEnglishNtFallback(chosen, Catalog.Books);
+    }
+
+    async Task OnOrderChanged()
+    {
+        try
+        {
+            await ApplyOrderAsync();
+            orderError = null;
+        }
+        catch (Exception ex)
+        {
+            orderError = ex.Message;
+            return;
+        }
+
+        foreach (var run in runs)
+        {
+            run.Summary = null;
+            run.SummaryJson = null;
+        }
+
+        chartStamp++;
+        RebuildRows();
+        if (UsesSummary(resultTab))
+            await ShowSummaryAsync();
+    }
+
+    IReadOnlyList<BibleBookRow> ChartBooks()
+        => orderedBooks.Count > 0 ? orderedBooks : Catalog.Books;
 
     string HelperHint() => queryHelper
         ? "Choosing books, tags, or topics writes the VerseId query."
@@ -797,7 +859,7 @@ public partial class Analyze : IAsyncDisposable
         HashSet<int>? filterSet = run.BookFilterIds is { Length: > 0 } ids
             ? new HashSet<int>(ids)
             : null;
-        foreach (var book in Catalog.Books)
+        foreach (var book in ChartBooks())
         {
             if (!seen.Add(book.Id))
                 continue;
@@ -880,7 +942,7 @@ public partial class Analyze : IAsyncDisposable
         var newer = false;
         var other = false;
         var byId = new Dictionary<int, string>();
-        foreach (var book in Catalog.Books)
+        foreach (var book in ChartBooks())
             byId.TryAdd(book.Id, book.Testament);
 
         foreach (var id in ids)
@@ -909,7 +971,7 @@ public partial class Analyze : IAsyncDisposable
     {
         var total = 0;
         var seen = new HashSet<int>();
-        foreach (var book in Catalog.Books)
+        foreach (var book in ChartBooks())
         {
             if (!seen.Add(book.Id) || TestamentCode(book.Testament) != testament)
                 continue;
@@ -1173,7 +1235,7 @@ public partial class Analyze : IAsyncDisposable
         var seenIds = new HashSet<int>();
         var seenCodes = new HashSet<string>(StringComparer.Ordinal);
         var books = new List<BookPopulation>();
-        foreach (var book in Catalog.Books)
+        foreach (var book in ChartBooks())
         {
             if (book.Code.Length == 0 || !seenIds.Add(book.Id) || !seenCodes.Add(book.Code))
                 continue;
@@ -1876,18 +1938,19 @@ public partial class Analyze : IAsyncDisposable
 
     void RebuildRows()
     {
+        var counts = RankedChapterCounts(chapterCounts);
         var next = new List<AnalyzeListRow>();
         var nextBookIds = new List<int>();
         var nextChapterKeys = new List<string>();
         var index = 0;
-        while (index < chapterCounts.Count)
+        while (index < counts.Count)
         {
-            var book = chapterCounts[index];
+            var book = counts[index];
             var bookStart = index;
             var bookCount = 0;
-            while (index < chapterCounts.Count && chapterCounts[index].BookId == book.BookId)
+            while (index < counts.Count && counts[index].BookId == book.BookId)
             {
-                bookCount += chapterCounts[index].VerseCount;
+                bookCount += counts[index].VerseCount;
                 index++;
             }
 
@@ -1906,7 +1969,7 @@ public partial class Analyze : IAsyncDisposable
 
             for (var chapterIndex = bookStart; chapterIndex < index; chapterIndex++)
             {
-                var chapter = chapterCounts[chapterIndex];
+                var chapter = counts[chapterIndex];
                 var chapterKey = ChapterKey(chapter.BookId, chapter.Chapter);
                 nextChapterKeys.Add(chapterKey);
                 if (!bookOpen)
@@ -1942,6 +2005,25 @@ public partial class Analyze : IAsyncDisposable
         bookIds = nextBookIds;
         chapterKeys = nextChapterKeys;
         rows = next;
+    }
+
+    IReadOnlyList<TopicChapterCountRow> RankedChapterCounts(IReadOnlyList<TopicChapterCountRow> source)
+    {
+        if (source.Count <= 1)
+            return source;
+
+        var rank = new Dictionary<int, int>();
+        var books = ChartBooks();
+        for (var index = 0; index < books.Count; index++)
+            rank.TryAdd(books[index].Id, index);
+
+        return source
+            .Select((row, index) => (row, index))
+            .OrderBy(item => rank.GetValueOrDefault(item.row.BookId, int.MaxValue))
+            .ThenBy(item => item.row.Chapter)
+            .ThenBy(item => item.index)
+            .Select(item => item.row)
+            .ToList();
     }
 
     static string TagHref(int id) => $"tags/{id}";
