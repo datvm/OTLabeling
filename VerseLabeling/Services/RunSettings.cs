@@ -232,6 +232,17 @@ sealed class RunSettings
         return seconds.Value;
     }
 
+    internal static int ReadParallelism(int? parallelism)
+    {
+        if (parallelism is null)
+            return 3;
+
+        if (parallelism <= 0)
+            throw new LabelingException("Parallelism must be a positive integer.");
+
+        return parallelism.Value;
+    }
+
     internal static string NormalizeContext(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))

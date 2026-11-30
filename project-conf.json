@@ -22,14 +22,15 @@
         "ImmediateContext": "",
         "Topics": [
             {
-                "Code": "HasFearNot",
-                "Title": "Command not to fear",
+                "Code": "IsPoetry",
+                "Title": "Poetic form",
                 "Kind": "Noul",
-                "Question": "Does this verse contain a clear command or exhortation not to fear, or not to be afraid?",
-                "Note": "Count a phrase such as \"fear not,\" \"do not fear,\" \"be not afraid,\" \"do not be afraid,\" \"fear thou not,\" \"neither be afraid,\" and a close equivalent that is a direct instruction not to fear. Do not count a general statement about fear, a description of people who fear, or a verse that only says someone was afraid."
+                "Question": "Does this verse itself use poetic form, such as parallelism, terse lines, or typical biblical verse, rather than prose?",
+                "Note": "Count poetry including psalms, proverbs, and poetic oracles. Do not count prose narrative, legal prose, a genealogy or list, a superscription alone, or a later prose report about a prophet."
             }
         ],
-        "Rpm": 20,
+        "Rpm": 80,
+        "Parallelism": 3,
         "RetryDelaySeconds": 30,
         "ForceNewRun": false
     }

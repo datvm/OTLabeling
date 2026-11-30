@@ -84,7 +84,8 @@ public record VerseLabelingConfig(
     int? Rpm,
     int? RetryDelaySeconds,
     bool? ForceNewRun,
-    TopicConfig[]? Topics = null
+    TopicConfig[]? Topics = null,
+    int? Parallelism = null
 );
 
 public record JevConfig(

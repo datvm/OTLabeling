@@ -166,7 +166,10 @@ A second `max_tokens_exceeded` stops the run.
 
 HTTP 429, HTTP 503, and HTTP 529 use the retry rule in `Design.MD`.
 HTTP 529 is the overloaded response from Jev.
+That wait pauses new Jev starts, including the other in-flight workers' next attempts.
+The worker that received the status retries that same chapter after the wait.
 Any other API failure stops the run.
+Chapters already in flight may still finish and store when their checks succeed.
 
 ## Stored rows
 
@@ -214,11 +217,13 @@ The database rejects a delete of a topic that still has a topic answer.
 `Design.MD` defines `current-run.json`.
 A new run writes one plan object for every selected chapter before the first request.
 The program reads the books in the `Books` array order.
-The program completes one book before the next book.
-Inside a book, the program sends the selected chapters in ascending order.
+The plan lists selected chapters in that book order, then ascending chapter number.
+Workers dequeue the next unfilled chapter from that list.
+Up to `Parallelism` chapter requests run at the same time.
+A later chapter in the same book does not wait for this step's answers from an earlier chapter.
+The previous context is the stored `ChapterContext` from the tag pass.
 When the check succeeds, the program writes that chapter to the database.
 The program appends that chapter to the log after the database transaction commits.
-The program sends the next request after that append.
 The program writes `{book code} {chapter} started.` before that request.
 The program writes the token line after each response that has a body.
 Jev does not return a cost.
@@ -258,6 +263,7 @@ The program writes `run.txt` when it starts the requests for the run.
 - the chapter selection
 - the topic codes, in topic order
 - the request limit
+- the parallelism
 - the retry delay
 - the base URL
 - the model name
@@ -274,6 +280,7 @@ books=GEN,EXO
 chapters=1-1
 topics=HasForeigner
 rpm=15
+parallelism=3
 retryDelaySeconds=30
 baseUrl=https://api.typesafe.ai
 model=jev-latest

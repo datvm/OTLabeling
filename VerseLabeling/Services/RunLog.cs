@@ -49,7 +49,7 @@ sealed class RunLog
             && !first.Contains(",Kind,", StringComparison.Ordinal);
     }
 
-    public void WriteSettings(CurrentRun run, int retryDelaySeconds, string? topics = null)
+    public void WriteSettings(CurrentRun run, int retryDelaySeconds, string? topics = null, int? parallelism = null)
     {
         Directory.CreateDirectory(folder);
         var lines = new List<string>
@@ -62,6 +62,9 @@ sealed class RunLog
             lines.Add($"topics={topics}");
 
         lines.Add($"rpm={run.Rpm}");
+        if (parallelism is int workers)
+            lines.Add($"parallelism={workers}");
+
         lines.Add($"retryDelaySeconds={retryDelaySeconds}");
         lines.Add($"baseUrl={run.BaseUrl}");
         lines.Add($"model={run.Model}");

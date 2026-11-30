@@ -10,6 +10,7 @@ sealed class TopicSettings
     public required string ImmediateContext { get; init; }
     public required int Rpm { get; init; }
     public required int RetryDelaySeconds { get; init; }
+    public required int Parallelism { get; init; }
     public required string Model { get; init; }
     public required bool ForceNewRun { get; init; }
     public required IReadOnlyList<TopicSpec> Topics { get; init; }
@@ -59,6 +60,7 @@ sealed class TopicSettings
             ImmediateContext = RunSettings.NormalizeContext(labeling.ImmediateContext),
             Rpm = RunSettings.ReadRpm(labeling.Rpm),
             RetryDelaySeconds = RunSettings.ReadRetryDelay(labeling.RetryDelaySeconds),
+            Parallelism = RunSettings.ReadParallelism(labeling.Parallelism),
             Model = model.Trim(),
             ForceNewRun = forceNewRun,
             Topics = topics,

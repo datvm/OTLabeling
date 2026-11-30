@@ -66,6 +66,7 @@ A step name with no design file is an error.
 - `ImmediateContext`: ImmediateContext for the first request of the run.
 - `Topics`: the topic list for `label-topics`. `Design-Step2.MD` defines it. `label-is-israelites` does not read it.
 - `Rpm`: the request limit.
+- `Parallelism`: how many Jev chapter requests `label-topics` may have in flight. A missing value means 3. `label-is-israelites` does not read it.
 - `RetryDelaySeconds`: the wait before another attempt after HTTP 429 or HTTP 503. A missing value means 30.
 - `ForceNewRun`: true ignores `current-run.json` and starts a new run. A missing value means false. False continues `current-run.json` when that file exists.
 
@@ -98,6 +99,7 @@ The two token costs in the example are examples.
   "Summary": "",
   "ImmediateContext": "",
   "Rpm": 15,
+  "Parallelism": 3,
   "RetryDelaySeconds": 30,
   "ForceNewRun": false
 }
@@ -244,6 +246,8 @@ Chapter 1 of a book has no previous chapter.
 
 When `Rpm` is missing, the request limit is 15.
 When `Rpm` is present, it accepts one positive integer.
+When `Parallelism` is missing, `label-topics` keeps 3 Jev requests in flight.
+When `Parallelism` is present, it accepts one positive integer.
 When `RetryDelaySeconds` is missing, the 429 or 503 wait is 30 seconds.
 When `RetryDelaySeconds` is present, it accepts one positive integer.
 That integer replaces the default.
@@ -254,9 +258,12 @@ The program exits.
 Let N be the request limit.
 The minimum gap is 60 divided by N seconds.
 The program counts the gap from the start of the previous request.
-The program waits for that response before the next request.
+`label-is-israelites` waits for that response before the next request.
 When the response arrives before the gap ends, the program waits for the rest of the gap.
 The program does not start a new AI request during that gap.
+`label-topics` may start the next chapter request before earlier responses arrive, up to `Parallelism` in flight.
+It still waits for the gap from the start of the previous Jev request.
+It still writes `current-run.json` and the database one chapter at a time.
 One chapter uses one AI request.
 The default gap is 4 seconds.
 

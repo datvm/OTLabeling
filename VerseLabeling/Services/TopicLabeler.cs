@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
+
 namespace VerseLabeling.Services;
 
 sealed class TopicLabeler(LabelingContext database, ConfigProvider config, string apiKey)
@@ -55,28 +58,16 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
             log.WriteSettings(
                 run,
                 settings.RetryDelaySeconds,
-                string.Join(',', topics.Select(topic => topic.Code)));
+                string.Join(',', topics.Select(topic => topic.Code)),
+                settings.Parallelism);
             log.WriteTopics(topics);
 
             using var jev = new JevClient(apiKey);
-            var gap = TimeSpan.FromSeconds(60d / settings.Rpm);
-            long? requestStart = null;
+            gap = TimeSpan.FromSeconds(60d / settings.Rpm);
+            workerFailure = null;
 
-            async Task WaitForTurnAsync()
+            async Task LabelChapterAsync(SelectedChapter chapter)
             {
-                if (requestStart is long started)
-                {
-                    var remain = gap - Stopwatch.GetElapsedTime(started);
-                    if (remain > TimeSpan.Zero)
-                        await Task.Delay(remain);
-                }
-
-                requestStart = Stopwatch.GetTimestamp();
-            }
-
-            foreach (var chapter in chapters)
-            {
-                current = chapter;
                 Console.WriteLine($"{chapter.Book.Code} {chapter.Chapter} started.");
                 var seen = new HashSet<int>();
                 foreach (var verse in chapter.Verses)
@@ -90,20 +81,54 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
                 await WaitForTurnAsync();
                 var body = await SendAsync(jev, settings.Model, request, settings.RetryDelaySeconds);
                 ReportUsage(TopicCheck.ReadUsage(body));
-                log.WriteRaw(chapter.Book.Code, chapter.Chapter, Redact(body));
+                lock (logLock)
+                    log.WriteRaw(chapter.Book.Code, chapter.Chapter, Redact(body));
                 var response = TopicCheck.Parse(body);
                 var result = TopicCheck.Check(response, chapter.Verses, topics);
                 if (result.Errors.Count > 0)
                     throw new LabelingException("The check failed: " + string.Join(' ', result.Errors));
 
                 await SaveChapterAsync(run, chapter, topics, result.Verdicts, topicIds);
-                log.AppendTopics(chapter.Book.Code, chapter.Chapter, result.Verdicts);
+                lock (logLock)
+                    log.AppendTopics(chapter.Book.Code, chapter.Chapter, result.Verdicts);
                 Console.WriteLine($"{chapter.Book.Code} {chapter.Chapter} done.");
+            }
+
+            var workers = new Task[settings.Parallelism];
+            var remaining = new ConcurrentQueue<SelectedChapter>(chapters);
+            for (var index = 0; index < workers.Length; index++)
+            {
+                workers[index] = Task.Run(async () =>
+                {
+                    while (Volatile.Read(ref workerFailure) is null && remaining.TryDequeue(out var chapter))
+                    {
+                        try
+                        {
+                            await LabelChapterAsync(chapter);
+                        }
+                        catch (Exception ex)
+                        {
+                            if (Interlocked.CompareExchange(ref workerFailure, ex, null) is null)
+                                Console.WriteLine($"{chapter.Book.Code} {chapter.Chapter} failed.");
+                        }
+                    }
+                });
+            }
+
+            await Task.WhenAll(workers);
+            if (workerFailure is not null)
+            {
+                current = null;
+                ExceptionDispatchInfo.Capture(workerFailure).Throw();
             }
 
             current = null;
             run.Status = CurrentRun.StatusCompleted;
-            run.Save(config.AppConfigPath);
+            await PersistAsync(() =>
+            {
+                run.Save(config.AppConfigPath);
+                return Task.CompletedTask;
+            });
             Console.WriteLine("Run completed.");
         }
         catch (Exception ex)
@@ -122,9 +147,47 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
     const int MaxContinuousRetries = int.MaxValue;
     static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMilliseconds(int.MaxValue);
 
+    readonly SemaphoreSlim persistLock = new(1, 1);
+    readonly object rateLock = new();
+    readonly object usageLock = new();
+    readonly object logLock = new();
+    TimeSpan gap;
+    DateTime backoffUntilUtc;
+    long? requestStart;
+    Exception? workerFailure;
     int retryStreak;
     long totalInputTokens;
     long totalOutputTokens;
+
+    async Task WaitForTurnAsync()
+    {
+        while (true)
+        {
+            TimeSpan wait;
+            lock (rateLock)
+            {
+                wait = TimeSpan.Zero;
+                var now = DateTime.UtcNow;
+                if (now < backoffUntilUtc)
+                    wait = backoffUntilUtc - now;
+
+                if (wait <= TimeSpan.Zero && requestStart is long started)
+                {
+                    var remain = gap - Stopwatch.GetElapsedTime(started);
+                    if (remain > TimeSpan.Zero)
+                        wait = remain;
+                }
+
+                if (wait <= TimeSpan.Zero)
+                {
+                    requestStart = Stopwatch.GetTimestamp();
+                    return;
+                }
+            }
+
+            await Task.Delay(wait);
+        }
+    }
 
     async Task<string> SendAsync(JevClient jev, string model, TopicRequest request, int retryDelaySeconds)
     {
@@ -134,7 +197,8 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
             try
             {
                 var body = await jev.AskAsync(model, request, longContext);
-                retryStreak = 0;
+                lock (rateLock)
+                    retryStreak = 0;
                 return body;
             }
             catch (JevContextException) when (!longContext)
@@ -144,17 +208,26 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
             }
             catch (JevRetryException ex)
             {
-                if (retryStreak == MaxContinuousRetries)
+                TimeSpan wait;
+                int streak;
+                lock (rateLock)
                 {
-                    Console.WriteLine($"The API returned {ex.Status}. The retry limit of {MaxContinuousRetries} was reached.");
-                    throw new LabelingException("The API call failed: HTTP " + ex.Status.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (retryStreak == MaxContinuousRetries)
+                    {
+                        Console.WriteLine($"The API returned {ex.Status}. The retry limit of {MaxContinuousRetries} was reached.");
+                        throw new LabelingException("The API call failed: HTTP " + ex.Status.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+
+                    retryStreak++;
+                    streak = retryStreak;
+                    wait = RetryDelay(retryDelaySeconds, streak);
+                    backoffUntilUtc = DateTime.UtcNow + wait;
                 }
 
-                retryStreak++;
-                var wait = RetryDelay(retryDelaySeconds, retryStreak);
                 var waitSeconds = (long)wait.TotalSeconds;
-                Console.WriteLine($"The API returned {ex.Status}. Retry {retryStreak}. The next attempt waits {waitSeconds} seconds.");
+                Console.WriteLine($"The API returned {ex.Status}. Retry {streak}. The next attempt waits {waitSeconds} seconds.");
                 await Task.Delay(wait);
+                await WaitForTurnAsync();
             }
         }
     }
@@ -167,10 +240,18 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
             return;
         }
 
-        totalInputTokens += input;
-        totalOutputTokens += output;
+        long totalIn;
+        long totalOut;
+        lock (usageLock)
+        {
+            totalInputTokens += input;
+            totalOutputTokens += output;
+            totalIn = totalInputTokens;
+            totalOut = totalOutputTokens;
+        }
+
         Console.WriteLine(
-            $"Tokens in {input} out {output}. Cost is not available. Total in {totalInputTokens} out {totalOutputTokens}. Cost is not available.");
+            $"Tokens in {input} out {output}. Cost is not available. Total in {totalIn} out {totalOut}. Cost is not available.");
     }
 
     static TimeSpan RetryDelay(int baseSeconds, int streak)
@@ -518,91 +599,94 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         IReadOnlyList<TopicVerdict> verdicts,
         IReadOnlyDictionary<string, int> topicIds)
     {
-        await using var transaction = await database.Database.BeginTransactionAsync();
-        try
+        await PersistAsync(async () =>
         {
-            var byVerse = verdicts.ToLookup(verdict => verdict.VerseNumber);
-            foreach (var verse in chapter.Verses)
+            await using var transaction = await database.Database.BeginTransactionAsync();
+            try
             {
-                var rows = byVerse[verse.VerseNumber].ToList();
-                if (rows.Count != topics.Count)
-                    throw new LabelingException($"Verse {verse.VerseNumber} topic count is {rows.Count}.");
-
-            }
-
-            var verseIds = chapter.Verses.Select(verse => verse.Id).ToArray();
-            var ids = topics.Select(topic => topicIds[topic.Code]).ToArray();
-            await database.VerseTopicAnswers
-                .Where(row => verseIds.Contains(row.VerseId) && ids.Contains(row.TopicId))
-                .ExecuteDeleteAsync();
-
-            var optionRows = await database.TopicOptions
-                .Where(option => ids.Contains(option.TopicId))
-                .ToListAsync();
-            var optionsByTopic = new Dictionary<int, Dictionary<int, int>>();
-            foreach (var option in optionRows)
-            {
-                if (!optionsByTopic.TryGetValue(option.TopicId, out var byOrder))
+                var byVerse = verdicts.ToLookup(verdict => verdict.VerseNumber);
+                foreach (var verse in chapter.Verses)
                 {
-                    byOrder = [];
-                    optionsByTopic[option.TopicId] = byOrder;
+                    var rows = byVerse[verse.VerseNumber].ToList();
+                    if (rows.Count != topics.Count)
+                        throw new LabelingException($"Verse {verse.VerseNumber} topic count is {rows.Count}.");
+
                 }
 
-                byOrder[option.SortOrder] = option.Id;
-            }
+                var verseIds = chapter.Verses.Select(verse => verse.Id).ToArray();
+                var ids = topics.Select(topic => topicIds[topic.Code]).ToArray();
+                await database.VerseTopicAnswers
+                    .Where(row => verseIds.Contains(row.VerseId) && ids.Contains(row.TopicId))
+                    .ExecuteDeleteAsync();
 
-            foreach (var verse in chapter.Verses)
-            {
-                foreach (var verdict in byVerse[verse.VerseNumber])
+                var optionRows = await database.TopicOptions
+                    .Where(option => ids.Contains(option.TopicId))
+                    .ToListAsync();
+                var optionsByTopic = new Dictionary<int, Dictionary<int, int>>();
+                foreach (var option in optionRows)
                 {
-                    var topicId = topicIds[verdict.Topic.Code];
-                    if (verdict.Topic.Kind == TopicKind.Noul)
+                    if (!optionsByTopic.TryGetValue(option.TopicId, out var byOrder))
                     {
-                        if (verdict.Probability is not decimal probability)
-                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probability.");
-
-                        database.VerseTopicAnswers.Add(new VerseTopicAnswer
-                        {
-                            VerseId = verse.Id,
-                            TopicId = topicId,
-                            Probability = probability,
-                        });
-                        continue;
+                        byOrder = [];
+                        optionsByTopic[option.TopicId] = byOrder;
                     }
 
-                    if (verdict.Probabilities.Count == 0)
-                        throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probabilities.");
+                    byOrder[option.SortOrder] = option.Id;
+                }
 
-                    if (!optionsByTopic.TryGetValue(topicId, out var byOrder))
-                        throw new LabelingException($"Topic '{verdict.Topic.Code}' has no options.");
-
-                    foreach (var item in verdict.Probabilities)
+                foreach (var verse in chapter.Verses)
+                {
+                    foreach (var verdict in byVerse[verse.VerseNumber])
                     {
-                        if (!byOrder.TryGetValue(item.SortOrder, out var optionId))
-                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no option {item.SortOrder}.");
-
-                        database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                        var topicId = topicIds[verdict.Topic.Code];
+                        if (verdict.Topic.Kind == TopicKind.Noul)
                         {
-                            VerseId = verse.Id,
-                            TopicId = topicId,
-                            OptionId = optionId,
-                            Probability = item.Probability,
-                        });
+                            if (verdict.Probability is not decimal probability)
+                                throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probability.");
+
+                            database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                            {
+                                VerseId = verse.Id,
+                                TopicId = topicId,
+                                Probability = probability,
+                            });
+                            continue;
+                        }
+
+                        if (verdict.Probabilities.Count == 0)
+                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no probabilities.");
+
+                        if (!optionsByTopic.TryGetValue(topicId, out var byOrder))
+                            throw new LabelingException($"Topic '{verdict.Topic.Code}' has no options.");
+
+                        foreach (var item in verdict.Probabilities)
+                        {
+                            if (!byOrder.TryGetValue(item.SortOrder, out var optionId))
+                                throw new LabelingException($"Topic '{verdict.Topic.Code}' has no option {item.SortOrder}.");
+
+                            database.VerseTopicAnswers.Add(new VerseTopicAnswer
+                            {
+                                VerseId = verse.Id,
+                                TopicId = topicId,
+                                OptionId = optionId,
+                                Probability = item.Probability,
+                            });
+                        }
                     }
                 }
-            }
 
-            await database.SaveChangesAsync();
-            await transaction.CommitAsync();
-            DetachExceptRun();
-            run.MarkFilled(chapter.Book.Code, chapter.Chapter);
-            run.Save(config.AppConfigPath);
-        }
-        catch
-        {
-            DetachExceptRun();
-            throw;
-        }
+                await database.SaveChangesAsync();
+                await transaction.CommitAsync();
+                DetachExceptRun();
+                run.MarkFilled(chapter.Book.Code, chapter.Chapter);
+                run.Save(config.AppConfigPath);
+            }
+            catch
+            {
+                DetachExceptRun();
+                throw;
+            }
+        });
     }
 
     async Task<(string? Summary, string? Immediate)> ContextForAsync(SelectedChapter chapter)
@@ -610,34 +694,65 @@ sealed class TopicLabeler(LabelingContext database, ConfigProvider config, strin
         if (chapter.Chapter <= 1)
             return (null, null);
 
-        var stored = await database.ChapterContexts
-            .Where(row => row.BookId == chapter.Book.Id && row.Chapter == chapter.Chapter - 1)
-            .FirstOrDefaultAsync();
-        if (stored is null || !HasWords(stored.SummarySoFar) || !HasWords(stored.ImmediateContext))
-            return (null, null);
+        return await PersistAsync(async () =>
+        {
+            var stored = await database.ChapterContexts
+                .Where(row => row.BookId == chapter.Book.Id && row.Chapter == chapter.Chapter - 1)
+                .FirstOrDefaultAsync();
+            if (stored is null || !HasWords(stored.SummarySoFar) || !HasWords(stored.ImmediateContext))
+                return ((string?)null, (string?)null);
 
-        return (stored.SummarySoFar, stored.ImmediateContext);
+            return (stored.SummarySoFar, stored.ImmediateContext);
+        });
     }
 
     static bool HasWords(string? text) =>
         text?.Any(char.IsLetterOrDigit) == true;
 
-    Task MarkFailedAsync(CurrentRun? run)
+    async Task MarkFailedAsync(CurrentRun? run)
     {
         if (run is null || string.IsNullOrWhiteSpace(run.RunKey))
-            return Task.CompletedTask;
+            return;
 
         try
         {
-            run.Status = CurrentRun.StatusFailed;
-            run.Save(config.AppConfigPath);
+            await PersistAsync(() =>
+            {
+                run.Status = CurrentRun.StatusFailed;
+                run.Save(config.AppConfigPath);
+                return Task.CompletedTask;
+            });
         }
         catch
         {
             // The original error still exits the process.
         }
+    }
 
-        return Task.CompletedTask;
+    async Task PersistAsync(Func<Task> work)
+    {
+        await persistLock.WaitAsync();
+        try
+        {
+            await work();
+        }
+        finally
+        {
+            persistLock.Release();
+        }
+    }
+
+    async Task<T> PersistAsync<T>(Func<Task<T>> work)
+    {
+        await persistLock.WaitAsync();
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            persistLock.Release();
+        }
     }
 
     void DetachExceptRun()

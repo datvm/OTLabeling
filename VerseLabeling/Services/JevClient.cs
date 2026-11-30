@@ -13,6 +13,7 @@ sealed class JevClient(string apiKey) : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    // One client is shared across chapter workers. Concurrent SendAsync is supported.
     readonly HttpClient http = new()
     {
         Timeout = TimeSpan.FromMinutes(10),
