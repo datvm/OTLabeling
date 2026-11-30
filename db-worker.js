@@ -55,6 +55,8 @@ function execute(message) {
     switch (message.op) {
         case "query":
             return query(message.sql, message.params);
+        case "queryTable":
+            return queryTable(message.sql);
         case "open":
             open(message.buffer);
             return null;
@@ -83,6 +85,54 @@ function query(sql, params) {
     } finally {
         statement.free();
     }
+}
+
+const queryTableRowCap = 2000;
+
+function queryTable(sql) {
+    if (!db)
+        throw new Error("Database is not open.");
+
+    const statement = db.prepare(sql);
+    try {
+        const columns = statement.getColumnNames();
+        if (!columns.length) {
+            statement.step();
+            return [{ columns: [], rows: [], truncated: false }];
+        }
+
+        const rows = [];
+        let truncated = false;
+        while (statement.step()) {
+            if (rows.length >= queryTableRowCap) {
+                truncated = true;
+                break;
+            }
+
+            rows.push(statement.get().map(cellText));
+        }
+
+        return [{ columns, rows, truncated }];
+    } finally {
+        statement.free();
+    }
+}
+
+function cellText(cell) {
+    if (cell == null)
+        return null;
+    if (typeof cell === "string")
+        return cell;
+    if (cell instanceof Uint8Array) {
+        let hex = "";
+        const limit = Math.min(cell.length, 64);
+        for (let index = 0; index < limit; index++)
+            hex += cell[index].toString(16).padStart(2, "0");
+        if (cell.length > limit)
+            hex += "…";
+        return "X'" + hex + "'";
+    }
+    return String(cell);
 }
 
 function open(buffer) {
