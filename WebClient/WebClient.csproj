@@ -30,4 +30,12 @@
 		</ItemGroup>
 		<RemoveDir Directories="wwwroot\catalog" />
 	</Target>
+
+	<!-- GitHub Pages has no SPA rewrite. Unknown paths serve 404.html, so copy the
+	     published Blazor boot page there. Also drop .nojekyll so Jekyll cannot skip files. -->
+	<Target Name="GitHubPagesSpaFallback" AfterTargets="Publish">
+		<Copy SourceFiles="$(PublishDir)wwwroot\index.html"
+			  DestinationFiles="$(PublishDir)wwwroot\404.html" />
+		<WriteLinesToFile File="$(PublishDir)wwwroot\.nojekyll" Lines="" Overwrite="true" />
+	</Target>
 </Project>
