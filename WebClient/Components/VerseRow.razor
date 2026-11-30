@@ -2,7 +2,7 @@
     <span class="verse-no">@(VerseNumber)</span>
     <div class="verse-body">
         <div class="verse-text">@(Text)</div>
-        @if (Tags.Count > 0 || Topics.Count > 0)
+        @if (Tags.Count > 0 || (ShowTopics && Topics.Count > 0))
         {
             <div class="verse-marks">
                 @if (Tags.Count > 0 && GroupParents && Index is not null && TagsById is not null)
@@ -47,7 +47,7 @@
                         </div>
                     }
                 }
-                @if (Topics.Count > 0)
+                @if (ShowTopics && Topics.Count > 0)
                 {
                     <div class="verse-topics">
                         @foreach (var topic in Topics)

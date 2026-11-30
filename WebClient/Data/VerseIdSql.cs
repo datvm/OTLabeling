@@ -17,8 +17,8 @@ public static class VerseIdSql
         Yes is a Noul Probability >= 0.7.
         No is a Noul Probability <= 0.3.
         Ambiguous is a Noul Probability > 0.3 and Probability < 0.7.
-        A Score value is the sum of SortOrder times Probability for that verse and topic. It is not a column.
-        A winning Choice is the TopicOptions row with the highest Probability. It is not a column.
+        A Score display value is the sum of SortOrder times Probability for that verse and topic. It is not a column.
+        A winning Choice or Score option is the TopicOptions row with the highest Probability for that verse and topic. Equal probabilities can match more than one option. It is not a column.
 
         A tag includes its descendants. VerseTagParents.TagId is the child and ParentTagId is the parent.
         Quote BookOrderItems."Order". The English book order code is ENG.

@@ -156,72 +156,11 @@
                             <div class="mb-2">
                                 @if (TopicSlider)
                                 {
-                                    @if ((topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice) && topic.Options.Count == 0)
-                                    {
-                                        <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
-                                        <div class="text-secondary">No options</div>
-                                    }
-                                    else if (topic.Kind == TopicKinds.Noul || topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice)
-                                    {
-                                        <div class="d-flex justify-content-between align-items-baseline gap-2">
-                                            <label class="form-label mb-0" for="@($"topic-slider-{topicId}")">@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></label>
-                                            <span class="text-end">@(SliderReadout(topic))</span>
-                                        </div>
-                                        @if (topic.Kind == TopicKinds.Noul)
-                                        {
-                                            <input id="@($"topic-slider-{topicId}")" class="form-range" type="range" min="0" max="1" step="0.01"
-                                                   value="@(NoulSliderValue(topicCode))"
-                                                   aria-valuetext="@(SliderReadout(topic))"
-                                                   @oninput="@((ChangeEventArgs change) => SlideNoul(topicCode, change))" />
-                                            <div class="d-flex flex-wrap gap-1 mt-1">
-                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "No"))" aria-pressed="@(TopicChoice(topicCode) == "No")" @onclick="@(() => SetNoul(topicCode, "No"))">No</button>
-                                                @if (IncludeAmbiguous)
-                                                {
-                                                    <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "Ambiguous"))" aria-pressed="@(TopicChoice(topicCode) == "Ambiguous")" @onclick="@(() => SetNoul(topicCode, "Ambiguous"))">Ambiguous</button>
-                                                }
-                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "Yes"))" aria-pressed="@(TopicChoice(topicCode) == "Yes")" @onclick="@(() => SetNoul(topicCode, "Yes"))">Yes</button>
-                                                <button type="button" class="@(ValueButtonClass(TopicChoice(topicCode) == "None"))" aria-pressed="@(TopicChoice(topicCode) == "None")" @onclick="@(() => SetNoul(topicCode, "None"))">None</button>
-                                            </div>
-                                        }
-                                        else
-                                        {
-                                            <input id="@($"topic-slider-{topicId}")" class="form-range" type="range" step="1"
-                                                   min="@(LevelMin(topic))" max="@(LevelMax(topic))"
-                                                   value="@(LevelValue(topic))"
-                                                   aria-valuetext="@(SliderReadout(topic))"
-                                                   @oninput="@((ChangeEventArgs change) => SlideLevel(topic, change))" />
-                                            <div class="d-flex flex-wrap gap-1 mt-1">
-                                                @for (var index = 0; index < topic.Options.Count; index++)
-                                                {
-                                                    var optionIndex = index;
-                                                    var selected = topic.Options[optionIndex].Text;
-                                                    <button type="button" class="@(ValueButtonClass(SelectedOption(topic) == selected))" aria-pressed="@(SelectedOption(topic) == selected)" @onclick="@(() => SetOption(topic, selected))">@(OptionLabel(topic, optionIndex))</button>
-                                                }
-                                                <button type="button" class="@(ValueButtonClass(SelectedOption(topic) == "None"))" aria-pressed="@(SelectedOption(topic) == "None")" @onclick="@(() => SetOption(topic, "None"))">None</button>
-                                            </div>
-                                            @if (SelectedOption(topic) != "None")
-                                            {
-                                                <div class="d-flex flex-wrap align-items-end gap-3 mt-2">
-                                                    <div>
-                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-min")">At least</label>
-                                                        <input id="@($"topic-filter-{topicId}-min")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
-                                                               value="@(ProbabilityBound(topic, true))"
-                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, true, change))" />
-                                                    </div>
-                                                    <div>
-                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-max")">At most</label>
-                                                        <input id="@($"topic-filter-{topicId}-max")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
-                                                               value="@(ProbabilityBound(topic, false))"
-                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, false, change))" />
-                                                    </div>
-                                                </div>
-                                            }
-                                        }
-                                    }
-                                    else
-                                    {
-                                        <div>@(topic.Title) <span class="text-secondary">@(topic.Kind)</span></div>
-                                    }
+                                    <TopicFilterSlider @key="@(topicCode)"
+                                                       Topic="@(topic)"
+                                                       Choice="@(SliderChoice(topic))"
+                                                       ControlId="@($"topic-filter-{topicId}")"
+                                                       ValueChanged="@((TopicSliderValue value) => OnTopicSlider(topic, value))" />
                                 }
                                 else
                                 {
@@ -254,23 +193,6 @@
                                                     <label class="form-check-label" for="@($"topic-filter-{topicId}-none")">None</label>
                                                 </div>
                                             </div>
-                                            @if (SelectedOption(topic) != "None")
-                                            {
-                                                <div class="d-flex flex-wrap align-items-end gap-3 mt-2">
-                                                    <div>
-                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-min")">At least</label>
-                                                        <input id="@($"topic-filter-{topicId}-min")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
-                                                               value="@(ProbabilityBound(topic, true))"
-                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, true, change))" />
-                                                    </div>
-                                                    <div>
-                                                        <label class="form-label mb-0" for="@($"topic-filter-{topicId}-max")">At most</label>
-                                                        <input id="@($"topic-filter-{topicId}-max")" class="form-control form-control-sm" type="number" step="any" min="0" max="1" style="width: 8rem"
-                                                               value="@(ProbabilityBound(topic, false))"
-                                                               @onchange="@((ChangeEventArgs change) => SetProbabilityBound(topic, false, change))" />
-                                                    </div>
-                                                </div>
-                                            }
                                         }
                                     }
                                     else if (topic.Kind == TopicKinds.Noul)

@@ -63,6 +63,8 @@ public class TopicOption
     public required string Text { get; set; }
 }
 
+// Noul: one row per verse+topic, OptionId null.
+// Score and Choice: one row per option per verse. Query and UI pick the Choice winner.
 public class VerseTopicAnswer
 {
     public int Id { get; set; }

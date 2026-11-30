@@ -3,6 +3,7 @@
 @inject DatabaseCatalog Databases
 @inject TagCatalog Catalog
 @inject TopicCatalog Topics
+@inject NavigationManager Nav
 @inject IJSRuntime Js
 
 <PageTitle>Analyze</PageTitle>
@@ -45,7 +46,6 @@ else
                             Changed="@(OnFilterChanged)"
                             Cleared="@(OnCleared)"
                             ShowKeyword="@(false)"
-                            IncludeAmbiguous="@(true)"
                             ShowCountNote="@(false)"
                             TopicSlider="@(true)" />
         }
@@ -107,6 +107,9 @@ else
             <li class="nav-item" role="presentation">
                 <button type="button" class="@(resultTab == AnalyzeTab.Builder ? "nav-link active" : "nav-link")" id="analyze-tab-builder" role="tab" aria-controls="analyze-panel-builder" aria-selected="@(resultTab == AnalyzeTab.Builder)" @onclick="@(ShowBuilderTab)">Chart Builder</button>
             </li>
+            <li class="nav-item" role="presentation">
+                <button type="button" class="@(resultTab == AnalyzeTab.Share ? "nav-link active" : "nav-link")" id="analyze-tab-share" role="tab" aria-controls="analyze-panel-share" aria-selected="@(resultTab == AnalyzeTab.Share)" @onclick="@(ShowShareTab)">Share</button>
+            </li>
         </ul>
 
         @if (resultTab == AnalyzeTab.Chart)
@@ -136,9 +139,19 @@ else
                 @if (selected is not null)
                 {
                     <h2>Scope</h2>
-                    <p class="measure">@(ScopeMeasure())</p>
-                    <div class="analyze-chart mb-4">
-                        <canvas id="analyze-scope" aria-label="@(ScopeAria())"></canvas>
+                    <div class="analyze-scope-row mb-4">
+                        <div>
+                            <h3>Share of result</h3>
+                            <div class="analyze-chart analyze-chart-pie">
+                                <canvas id="analyze-scope" aria-label="@(ScopeAria())"></canvas>
+                            </div>
+                        </div>
+                        <div>
+                            <h3>Coverage</h3>
+                            <div class="analyze-chart">
+                                <canvas id="analyze-scope-coverage" aria-label="@(CoverageAria())"></canvas>
+                            </div>
+                        </div>
                     </div>
 
                     <h2>By book</h2>
@@ -148,10 +161,16 @@ else
                     }
                     else
                     {
-                        <p class="measure">@(BookMeasure())</p>
-                        <div class="analyze-chart-scroll mb-2">
-                            <div class="analyze-chart" style="@($"width: {BookChartWidth()}")">
-                                <canvas id="analyze-books" aria-label="Percent of each book"></canvas>
+                        <div class="mb-4">
+                            <h3 class="analyze-chart-heading">Matches</h3>
+                            <div class="analyze-chart">
+                                <canvas id="analyze-books-count" aria-label="@(BookCountAria())"></canvas>
+                            </div>
+                        </div>
+                        <div class="mb-2">
+                            <h3 class="analyze-chart-heading">Percent of book</h3>
+                            <div class="analyze-chart">
+                                <canvas id="analyze-books" aria-label="@(BookCoverageAria())"></canvas>
                             </div>
                         </div>
                     }
@@ -176,10 +195,10 @@ else
                     @if (listLoading)
                     {
                         <p class="status-line" role="status">
-                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading verses...
+                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>Loading verse list...
                         </p>
                     }
-                    else if (verses is null || verses.Count == 0)
+                    else if (chapterCounts.Count == 0)
                     {
                         <p class="status-line">No verses match.</p>
                     }
@@ -412,6 +431,53 @@ else
                         }
                     </div>
                     <div id="analyze-vega-view" class="analyze-vega"></div>
+                }
+            </div>
+        }
+        else if (resultTab == AnalyzeTab.Share)
+        {
+            <div id="analyze-panel-share" role="tabpanel" aria-labelledby="analyze-tab-share">
+                <p class="measure">@(ShareHint())</p>
+                <div class="d-flex gap-3 mb-3">
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="radio" name="analyze-share-scope" id="analyze-share-one"
+                               checked="@(!shareAll)"
+                               @onchange="@(() => SetShareAll(false))" />
+                        <label class="form-check-label" for="analyze-share-one">This query</label>
+                    </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="radio" name="analyze-share-scope" id="analyze-share-all"
+                               checked="@(shareAll)"
+                               @onchange="@(() => SetShareAll(true))" />
+                        <label class="form-check-label" for="analyze-share-all">All queries</label>
+                    </div>
+                </div>
+                @if (!shareAll)
+                {
+                    <div class="mb-3">
+                        <label class="form-label" for="analyze-share-query">Query</label>
+                        <select id="analyze-share-query" class="form-select" style="width: auto" @onchange="@(OnQueryChosen)">
+                            @foreach (var run in runs)
+                            {
+                                if (selected?.Number == run.Number)
+                                {
+                                    <option value="@(QueryNumber(run.Number))" selected>@(run.Label)</option>
+                                }
+                                else
+                                {
+                                    <option value="@(QueryNumber(run.Number))">@(run.Label)</option>
+                                }
+                            }
+                        </select>
+                    </div>
+                }
+                <label class="form-label" for="analyze-share-url">Share link</label>
+                <textarea id="analyze-share-url" class="form-control font-monospace mb-3" rows="4" spellcheck="false" readonly
+                          value="@(ShareUrl())"></textarea>
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="@(CopyShareUrl)">Copy</button>
+                @if (shareCopyMessage is not null)
+                {
+                    <p class="text-secondary mt-2 mb-0">@(shareCopyMessage)</p>
                 }
             </div>
         }

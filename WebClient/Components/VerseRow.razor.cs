@@ -20,6 +20,9 @@ public partial class VerseRow
     public IReadOnlyList<VerseTopicChip> Topics { get; set; } = [];
 
     [Parameter]
+    public bool ShowTopics { get; set; } = true;
+
+    [Parameter]
     public int? ActiveTagId { get; set; }
 
     [Parameter]

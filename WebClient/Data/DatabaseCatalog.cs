@@ -67,7 +67,7 @@ public sealed class DatabaseCatalog : IAsyncDisposable
         try
         {
             var saved = await database.DownloadAsync(
-                FileUri(Remote.File).AbsoluteUri,
+                FileUri(DownloadName(Remote)).AbsoluteUri,
                 Remote,
                 self);
             Validate(saved);
@@ -179,13 +179,31 @@ public sealed class DatabaseCatalog : IAsyncDisposable
         return new Uri(http.BaseAddress!, baseUrl + fileName);
     }
 
+    static string DownloadName(DatabaseManifest manifest) =>
+        IsGzip(manifest) ? manifest.CompressedFile : manifest.File;
+
     static void Validate(DatabaseManifest manifest)
     {
         if (manifest.Version < 1)
             throw new InvalidOperationException("The catalog version must be 1 or greater.");
         if (!IsCatalogFile(manifest.File))
             throw new InvalidOperationException("The catalog file must be a .db or .sqlite file name.");
+
+        var encoding = manifest.Encoding?.Trim() ?? "";
+        if (encoding.Length == 0)
+            return;
+        if (!encoding.Equals("gzip", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The catalog compression must be gzip.");
+        if (!IsGzipFile(manifest.CompressedFile))
+            throw new InvalidOperationException("The compressed catalog file must be a .gz file name.");
+        if (manifest.Bytes <= 0 || manifest.CompressedBytes <= 0)
+            throw new InvalidOperationException("The catalog must include the compressed and database sizes.");
+        if (!IsSha256(manifest.Sha256) || !IsSha256(manifest.CompressedSha256))
+            throw new InvalidOperationException("The catalog hashes must be SHA-256.");
     }
+
+    static bool IsGzip(DatabaseManifest manifest) =>
+        string.Equals(manifest.Encoding?.Trim(), "gzip", StringComparison.OrdinalIgnoreCase);
 
     static bool IsCatalogFile(string? name)
     {
@@ -194,5 +212,29 @@ public sealed class DatabaseCatalog : IAsyncDisposable
 
         return name.EndsWith(".sqlite", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith(".db", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool IsGzipFile(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name))
+            return false;
+
+        return name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+            && name.Length > ".gz".Length;
+    }
+
+    static bool IsSha256(string? value)
+    {
+        if (value is null || value.Length != 64)
+            return false;
+
+        foreach (var character in value)
+        {
+            var hex = character is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if (!hex)
+                return false;
+        }
+
+        return true;
     }
 }

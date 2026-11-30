@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
 using WebClient.Components;
 using WebClient.Data;
 
@@ -7,8 +6,6 @@ namespace WebClient.Pages;
 
 public partial class Topic
 {
-    static readonly string[] AnswerChoices = ["Yes", "No", "Ambiguous"];
-
     [Parameter]
     public string Code { get; set; } = "";
 
@@ -156,22 +153,27 @@ public partial class Topic
     {
         if (topic?.Kind is TopicKinds.Score or TopicKinds.Choice)
         {
-            if (minText.Length == 0 && maxText.Length == 0)
-                return "No verses have an answer for this topic.";
+            if (minText.Length > 0 || maxText.Length > 0)
+                return "No verses have this winner confidence for " + optionText + ".";
 
-            return "No verses have this probability for " + optionText + ".";
+            return "No verses have " + optionText + " as the winning answer.";
         }
 
         return "No verses are " + answer + " for this topic.";
     }
 
-    static string OptionLabel(TopicRow row, int index)
+    void OnSliderValue(TopicSliderValue value)
     {
-        var option = row.Options[index];
-        if (row.Kind == TopicKinds.Score)
-            return option.SortOrder.ToString(System.Globalization.CultureInfo.InvariantCulture) + ". " + option.Text;
+        if (topic is null)
+            return;
 
-        return option.Text;
+        if (topic.Kind is TopicKinds.Score or TopicKinds.Choice)
+        {
+            NavigateOption(value.Choice, null, null);
+            return;
+        }
+
+        Choose(value.Choice);
     }
 
     void Choose(string selected)
@@ -181,38 +183,6 @@ public partial class Topic
 
         var path = "topics/" + Uri.EscapeDataString(Code);
         Nav.NavigateTo(selected == "Yes" ? path : path + "?answer=" + Uri.EscapeDataString(selected));
-    }
-
-    void ChooseOption(string selected)
-    {
-        if (selected == optionText)
-            return;
-
-        double? low = minText.Length > 0 && TopicScoreFilter.TryNumber(minText, out var minValue) ? minValue : null;
-        double? high = maxText.Length > 0 && TopicScoreFilter.TryNumber(maxText, out var maxValue) ? maxValue : null;
-        NavigateOption(selected, low, high);
-    }
-
-    void SetProbability(ChangeEventArgs change, bool minimum)
-    {
-        var text = change.Value?.ToString()?.Trim() ?? "";
-        var nextMin = minimum ? text : minText;
-        var nextMax = minimum ? maxText : text;
-        if (nextMin.Length > 0 && !TopicScoreFilter.TryNumber(nextMin, out _))
-            return;
-
-        if (nextMax.Length > 0 && !TopicScoreFilter.TryNumber(nextMax, out _))
-            return;
-
-        double? low = null;
-        double? high = null;
-        if (nextMin.Length > 0 && TopicScoreFilter.TryNumber(nextMin, out var minValue))
-            low = minValue;
-
-        if (nextMax.Length > 0 && TopicScoreFilter.TryNumber(nextMax, out var maxValue))
-            high = maxValue;
-
-        NavigateOption(optionText, low, high);
     }
 
     void NavigateOption(string selected, double? low, double? high)
@@ -454,20 +424,6 @@ public partial class Topic
         var verseRows = await Db.GetVersesForTopicAsync(topic.Id, activeQuery, batch);
         if (version != loadVersion)
             return;
-
-        var ids = new List<int>(verseRows.Count);
-        foreach (var verse in verseRows)
-            ids.Add(verse.VerseId);
-
-        var chips = await Db.GetTopicChipsByVerseAsync(ids);
-        if (version != loadVersion)
-            return;
-
-        foreach (var verse in verseRows)
-        {
-            if (chips.TryGetValue(verse.VerseId, out var verseChips))
-                verse.Topics = verseChips;
-        }
 
         foreach (var group in batch)
             chapterVerses.TryAdd(ChapterKey(group.BookId, group.Chapter), []);

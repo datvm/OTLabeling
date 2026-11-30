@@ -85,6 +85,8 @@ public class LabelingContext(DbContextOptions<LabelingContext> options) : DbCont
         {
             entity.ToTable("VerseTopicAnswers");
             entity.Property(answer => answer.Probability).HasColumnType("TEXT");
+            // Noul: one row per verse+topic (OptionId null). Score and Choice: one row per option.
+            // Query and UI pick the Choice winner. Unique (VerseId, TopicId, OptionId) covers both.
             entity.HasIndex(answer => new { answer.VerseId, answer.TopicId }, "IX_VerseTopicAnswers_VerseId_TopicId_Noul")
                 .IsUnique()
                 .HasFilter("\"OptionId\" IS NULL");

@@ -2,8 +2,6 @@
 @inject LabelingDatabase Db
 @inject DatabaseCatalog Databases
 @inject TagCatalog Catalog
-@inject TopicCatalog Topics
-@inject NavigationManager Navigation
 
 <PageTitle>@(tag?.Label ?? "Tag")</PageTitle>
 
@@ -14,7 +12,7 @@
 else if (error is not null)
 {
     <div class="alert alert-danger" role="alert">@(error)</div>
-    <a class="btn btn-outline-secondary" href="@(selection.Href("tags", Catalog.Loaded ? Catalog.Books : [], Topics.Topics))">Back to tags</a>
+    <a class="btn btn-outline-secondary" href="tags">Back to tags</a>
 }
 else if (tag is null)
 {
@@ -26,7 +24,7 @@ else
 {
     <nav aria-label="breadcrumb">
         <ol class="breadcrumb">
-            <li class="breadcrumb-item"><a href="@(selection.Href("tags", Catalog.Books, Topics.Topics))">Tags</a></li>
+            <li class="breadcrumb-item"><a href="tags">Tags</a></li>
             <li class="breadcrumb-item active" aria-current="page">@(tag.Label)</li>
         </ol>
     </nav>
@@ -55,8 +53,6 @@ else
         }
     </header>
 
-    <TagFilterPanel Selection="@(selection)" Catalog="@(Catalog)" Topics="@(Topics)" Changed="@(OnFilterChanged)" Cleared="@(OnCleared)" />
-
     @if (verses is null)
     {
         <p class="status-line" role="status">
@@ -65,7 +61,7 @@ else
     }
     else if (verses.Count == 0)
     {
-        <p class="status-line">@(selection.HasVerseFilter ? "No verses match this filter." : "This tag has no verses.")</p>
+        <p class="status-line">This tag has no verses.</p>
     }
     else
     {
@@ -106,7 +102,7 @@ else
                 else if (row.Verse is TaggedVerseRow verse)
                 {
                     <div @key="@(row.Key)">
-                        <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" Topics="@(verse.Topics)" ActiveTagId="@(tag.Id)" TagLink="@(TagHref)" GroupParents="@(true)" Index="@(Catalog.Index)" TagsById="@(Catalog.TagsById)" />
+                        <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" ShowTopics="@(false)" ActiveTagId="@(tag.Id)" TagLink="@(TagHref)" GroupParents="@(true)" Index="@(Catalog.Index)" TagsById="@(Catalog.TagsById)" />
                     </div>
                 }
         </Virtualize>

@@ -238,7 +238,8 @@ static class TopicCheck
         return sum.ToString("0.################", System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    static TopicProbability Winning(IReadOnlyList<TopicProbability> rows)
+    // Highest Probability. Equal probabilities keep the earlier option (lowest SortOrder).
+    internal static TopicProbability Winning(IReadOnlyList<TopicProbability> rows)
     {
         var winner = rows[0];
         for (var index = 1; index < rows.Count; index++)

@@ -2,9 +2,11 @@ using System.Text;
 
 namespace WebClient.Data;
 
-static class TopicAnswerSql
+public static class TopicAnswerSql
 {
     public const string Table = "VerseTopicAnswers";
+
+    const string LiteralIndent = "              ";
 
     public static string Literal(string verseIdColumn, TopicRow topic, string answer)
     {
@@ -13,12 +15,11 @@ static class TopicAnswerSql
             return "0";
 
         return
-            "EXISTS (\n" +
-            "            SELECT 1\n" +
+            verseIdColumn + " IN (\n" +
+            "            SELECT a.VerseId\n" +
             "            FROM " + Table + " a\n" +
             "            INNER JOIN Topics topic ON topic.Id = a.TopicId\n" +
-            "            WHERE a.VerseId = " + verseIdColumn + "\n" +
-            "              AND topic.Code = " + SqlString(topic.Code) + "\n" +
+            "            WHERE topic.Code = " + SqlString(topic.Code) + "\n" +
             "              AND " + predicate + "\n" +
             "        )";
     }
@@ -46,6 +47,8 @@ static class TopicAnswerSql
             parameters.Add(topic.Kind);
             parameters.Add(optionId);
             sql.Append(" AND topic.Kind = ? AND a.OptionId = ?");
+            AppendWinner(sql);
+
             if (topic.MinProbability is double low)
             {
                 parameters.Add(low);
@@ -78,6 +81,9 @@ static class TopicAnswerSql
         sql.Append(')');
     }
 
+    public static void AppendWinner(StringBuilder sql) =>
+        sql.Append(" AND ").Append(WinnerMax(""));
+
     static string? LiteralPredicate(TopicRow topic, string answer)
     {
         if (topic.Kind is TopicKinds.Score or TopicKinds.Choice)
@@ -89,7 +95,9 @@ static class TopicAnswerSql
             {
                 "topic.Kind = " + SqlString(topic.Kind),
                 "a.OptionId = " + option.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                WinnerMax(LiteralIndent),
             };
+
             if (min is double low)
                 parts.Add("a.Probability >= " + TopicDisplay.Number(low));
 
@@ -111,6 +119,14 @@ static class TopicAnswerSql
 
         return "topic.Kind = 'Noul'\n              AND " + cutoff;
     }
+
+    // Highest Probability for that verse and topic. Ties can match more than one option.
+    static string WinnerMax(string indent) =>
+        "CAST(a.Probability AS REAL) = (\n" +
+        indent + "  SELECT MAX(CAST(b.Probability AS REAL))\n" +
+        indent + "  FROM " + Table + " b\n" +
+        indent + "  WHERE b.VerseId = a.VerseId AND b.TopicId = a.TopicId\n" +
+        indent + ")";
 
     static string SqlString(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 }

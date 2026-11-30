@@ -27,13 +27,20 @@ public partial class Analyze : IAsyncDisposable
         "#0369a1",
     ];
 
+    const string OtSliceColor = "#0d6efd";
+    const string NtSliceColor = "#fd7e14";
+
     static readonly JsonWriterOptions PrettyJson = new() { Indented = true };
 
     readonly TagFilterSelection selection = new();
     readonly List<AnalyzeRun> runs = [];
 
+    const int ChapterVerseBudget = 200;
+
     Dictionary<int, int> bookTotals = [];
-    List<TaggedVerseRow>? verses;
+    List<TopicChapterCountRow> chapterCounts = [];
+    Dictionary<string, List<TaggedVerseRow>> chapterVerses = [];
+    HashSet<string> loadingChapters = [];
     List<AnalyzeListRow> rows = [];
     List<int> bookIds = [];
     List<string> chapterKeys = [];
@@ -84,10 +91,12 @@ public partial class Analyze : IAsyncDisposable
     string? builderCopyMessage;
     string? chartCopyMessage;
     string? chartCopyError;
-    string? appliedQuery;
+    string? shareCopyMessage;
+    IReadOnlyList<string>? appliedQueries;
+    bool shareAll;
 
-    [SupplyParameterFromQuery(Name = "query")]
-    public string? RequestedQuery { get; set; }
+    [SupplyParameterFromQuery(Name = AnalyzeShare.QueryKey)]
+    public string[]? RequestedQueries { get; set; }
 
     string Sql { get; set; } = "";
 
@@ -104,7 +113,7 @@ public partial class Analyze : IAsyncDisposable
         if (!Databases.IsOpen)
             return;
 
-        if (RequestedQuery is not null)
+        if (AnalyzeShare.Queries(RequestedQueries).Count > 0)
             return;
 
         WriteSql();
@@ -118,22 +127,48 @@ public partial class Analyze : IAsyncDisposable
         if (!databaseReady || !Databases.IsOpen)
             return;
 
-        if (RequestedQuery is null)
+        var requested = AnalyzeShare.Queries(RequestedQueries);
+        if (requested.Count == 0)
         {
-            appliedQuery = null;
+            appliedQueries = null;
             return;
         }
 
-        if (appliedQuery == RequestedQuery)
+        if (AnalyzeShare.Same(appliedQueries, requested))
             return;
 
-        queryHelper = false;
-        Sql = RequestedQuery;
         if (running)
             return;
 
-        appliedQuery = RequestedQuery;
-        await Run();
+        queryHelper = false;
+        ClearSharedRuns();
+        appliedQueries = requested;
+        foreach (var statement in requested)
+        {
+            Sql = statement;
+            await Run();
+            if (runError is not null)
+                break;
+        }
+    }
+
+    void ClearSharedRuns()
+    {
+        runs.Clear();
+        selected = null;
+        nextNumber = 0;
+        chapterCounts = [];
+        chapterVerses = [];
+        loadingChapters.Clear();
+        rows = [];
+        bookIds = [];
+        chapterKeys = [];
+        closedBooks.Clear();
+        openChapters.Clear();
+        listLoading = false;
+        listError = null;
+        ClearSummaryView();
+        chartStamp++;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -159,10 +194,17 @@ public partial class Analyze : IAsyncDisposable
             else
             {
                 await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-scope", ScopeChart());
+                await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-scope-coverage", CoverageChart());
                 if (BookBars().Count > 0)
-                    await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-books", BookChart());
+                {
+                    await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-books-count", BookCountChart());
+                    await Js.InvokeVoidAsync("analyzeCharts.render", "analyze-books", BookCoverageChart());
+                }
                 else
+                {
+                    await Js.InvokeVoidAsync("analyzeCharts.destroy", "analyze-books-count");
                     await Js.InvokeVoidAsync("analyzeCharts.destroy", "analyze-books");
+                }
             }
 
             if (!hadError)
@@ -368,30 +410,21 @@ public partial class Analyze : IAsyncDisposable
         running = true;
         try
         {
-            var ids = await Db.ReadVerseIdsAsync(statement);
+            var counts = await Db.CountMatchingVersesByBookAsync(statement);
             await EnsureVerseTotalsAsync();
             await Catalog.LoadBookNamesAsync();
             RefreshScopeTotals();
-            var bookByVerse = await Db.GetBookIdsByVerseAsync(ids);
-            var found = new List<int>(bookByVerse.Count);
-            var counts = new Dictionary<int, int>();
-            foreach (var id in ids)
-            {
-                if (!bookByVerse.TryGetValue(id, out var bookId))
-                    continue;
-
-                found.Add(id);
-                counts[bookId] = counts.TryGetValue(bookId, out var count) ? count + 1 : 1;
-            }
+            var matchCount = 0;
+            foreach (var count in counts.Values)
+                matchCount += count;
 
             var number = ++nextNumber;
             var run = new AnalyzeRun
             {
                 Number = number,
                 Sql = statement,
-                VerseIds = found.ToArray(),
                 CountsByBook = counts,
-                MatchCount = found.Count,
+                MatchCount = matchCount,
                 Color = RunColors[(number - 1) % RunColors.Length],
                 BookFilterIds = bookFilterIds,
             };
@@ -408,7 +441,7 @@ public partial class Analyze : IAsyncDisposable
             running = false;
         }
 
-        if (RequestedQuery is not null && appliedQuery != RequestedQuery)
+        if (!AnalyzeShare.Same(appliedQueries, AnalyzeShare.Queries(RequestedQueries)))
             await ApplyRequestedQueryAsync();
     }
 
@@ -432,13 +465,14 @@ public partial class Analyze : IAsyncDisposable
         chartStamp++;
     }
 
-    void ShowResultTab()
+    async Task ShowResultTab()
     {
         if (resultTab == AnalyzeTab.Result)
             return;
 
         resultTab = AnalyzeTab.Result;
         chartStamp++;
+        await ShowSelected();
     }
 
     async Task ShowOutputTab()
@@ -471,6 +505,61 @@ public partial class Analyze : IAsyncDisposable
         await ShowSummaryAsync();
     }
 
+    void ShowShareTab()
+    {
+        if (resultTab == AnalyzeTab.Share)
+            return;
+
+        resultTab = AnalyzeTab.Share;
+        chartStamp++;
+        shareCopyMessage = null;
+    }
+
+    void SetShareAll(bool all)
+    {
+        if (shareAll == all)
+            return;
+
+        shareAll = all;
+        shareCopyMessage = null;
+    }
+
+    string ShareHint() => shareAll
+        ? "This link runs every query when opened."
+        : "This link runs the chosen query when opened.";
+
+    string ShareUrl()
+    {
+        var sqls = ShareSql();
+        return Nav.ToAbsoluteUri(AnalyzeShare.Path(sqls)).AbsoluteUri;
+    }
+
+    IReadOnlyList<string> ShareSql()
+    {
+        if (shareAll)
+        {
+            var sqls = new string[runs.Count];
+            for (var index = 0; index < runs.Count; index++)
+                sqls[index] = runs[index].Sql;
+            return sqls;
+        }
+
+        return selected is null ? [] : [selected.Sql];
+    }
+
+    async Task CopyShareUrl()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("appDb.copyText", ShareUrl());
+            shareCopyMessage = "Copied.";
+        }
+        catch (Exception ex)
+        {
+            shareCopyMessage = ex.Message;
+        }
+    }
+
     async Task OnQueryChosen(ChangeEventArgs change)
     {
         if (!int.TryParse(change.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
@@ -496,11 +585,89 @@ public partial class Analyze : IAsyncDisposable
         ? ExcelInstructionText
         : JsonInstructionText;
 
-    AnalyzeChartSpec ScopeChart() => BarSpec(ScopeBars(), 48);
+    AnalyzeChartSpec ScopeChart()
+    {
+        var run = selected;
+        if (run is null)
+        {
+            return new AnalyzeChartSpec
+            {
+                Type = "pie",
+                Labels = [],
+                Legend = true,
+                Series = [],
+            };
+        }
 
-    AnalyzeChartSpec BookChart() => BarSpec(BookBars(), 14);
+        var resultTotal = run.MatchCount;
+        var slices = new ScopeBar[]
+        {
+            new()
+            {
+                Place = "Old Testament",
+                Matched = CountInTestament(run, "OT"),
+                Total = resultTotal,
+            },
+            new()
+            {
+                Place = "New Testament",
+                Matched = CountInTestament(run, "NT"),
+                Total = resultTotal,
+            },
+        };
+        var labels = new string[slices.Length];
+        var data = new double?[slices.Length];
+        var matched = new int[slices.Length];
+        var totals = new int[slices.Length];
+        var places = new string[slices.Length];
+        var colors = new[] { OtSliceColor, NtSliceColor };
+        for (var index = 0; index < slices.Length; index++)
+        {
+            var slice = slices[index];
+            labels[index] = SliceLabel(slice.Place, slice.Matched, slice.Total);
+            matched[index] = slice.Matched;
+            totals[index] = slice.Total;
+            places[index] = slice.Place;
+            data[index] = slice.Matched;
+        }
 
-    AnalyzeChartSpec BarSpec(IReadOnlyList<ScopeBar> bars, int thickness)
+        return new AnalyzeChartSpec
+        {
+            Type = "pie",
+            Labels = labels,
+            Legend = true,
+            Series =
+            [
+                new AnalyzeChartSeries
+                {
+                    Label = run.Label,
+                    Data = data,
+                    Matched = matched,
+                    Totals = totals,
+                    Places = places,
+                    Colors = colors,
+                },
+            ],
+        };
+    }
+
+    AnalyzeChartSpec CoverageChart() => BarSpec(ScopeBars(), 48);
+
+    AnalyzeChartSpec BookCountChart()
+    {
+        var bars = BookBars();
+        var dense = bars.Count > 12;
+        return BarSpec(bars, dense ? 8 : 14, dense, countAxis: true, bookTips: true);
+    }
+
+    AnalyzeChartSpec BookCoverageChart()
+    {
+        var bars = BookBars();
+        var dense = bars.Count > 12;
+        return BarSpec(bars, dense ? 8 : 14, dense, bookTips: true);
+    }
+
+    AnalyzeChartSpec BarSpec(IReadOnlyList<ScopeBar> bars, int thickness, bool dense = false, bool countAxis = false, bool bookTips = false)
     {
         var count = bars.Count;
         var labels = new string[count];
@@ -508,6 +675,7 @@ public partial class Analyze : IAsyncDisposable
         var matched = new int[count];
         var totals = new int[count];
         var places = new string[count];
+        var testaments = new string[count];
         var colors = new string[count];
         var color = selected?.Color ?? RunColors[0];
         for (var index = 0; index < count; index++)
@@ -517,17 +685,26 @@ public partial class Analyze : IAsyncDisposable
             matched[index] = bar.Matched;
             totals[index] = bar.Total;
             places[index] = bar.Place;
-            data[index] = PercentValue(bar.Matched, bar.Total);
+            testaments[index] = bar.Testament;
+            data[index] = countAxis ? bar.Matched : PercentValue(bar.Matched, bar.Total);
             colors[index] = color;
         }
 
         return new AnalyzeChartSpec
         {
+            Type = "bar",
             Labels = labels,
             Stacked = false,
             Horizontal = false,
             Legend = false,
             MaxBarThickness = thickness,
+            Dense = dense,
+            CountAxis = countAxis,
+            ShareAxis = countAxis,
+            BookTips = bookTips,
+            ResultTotal = selected?.MatchCount ?? 0,
+            OtMatched = selected is null ? 0 : CountInTestament(selected, "OT"),
+            NtMatched = selected is null ? 0 : CountInTestament(selected, "NT"),
             Series =
             [
                 new AnalyzeChartSeries
@@ -537,6 +714,7 @@ public partial class Analyze : IAsyncDisposable
                     Matched = matched,
                     Totals = totals,
                     Places = places,
+                    Testaments = testaments,
                     Colors = colors,
                 },
             ],
@@ -594,23 +772,17 @@ public partial class Analyze : IAsyncDisposable
             if (!seen.Add(book.Id))
                 continue;
 
-            var matches = run.CountIn(book.Id);
-            if (filterSet is not null)
-            {
-                if (!filterSet.Contains(book.Id))
-                    continue;
-            }
-            else if (matches <= 0)
-            {
+            if (filterSet is not null && !filterSet.Contains(book.Id))
                 continue;
-            }
 
+            var matches = run.CountIn(book.Id);
             var total = bookTotals.TryGetValue(book.Id, out var verses) ? verses : 0;
             bars.Add(new ScopeBar
             {
                 Place = book.Name.Length == 0 ? book.Code : book.Name,
                 Matched = matches,
                 Total = total,
+                Testament = TestamentCode(book.Testament),
             });
         }
 
@@ -650,33 +822,10 @@ public partial class Analyze : IAsyncDisposable
         return bars;
     }
 
-    string BookChartWidth()
-    {
-        var pixels = Math.Max(1, BookBars().Count) * 64;
-        return pixels.ToString(CultureInfo.InvariantCulture) + "px";
-    }
+    string ScopeAria() =>
+        "Pie chart of Old Testament versus New Testament as shares of this query's matched verses";
 
-    string ScopeMeasure()
-    {
-        var side = selected is null ? TestamentSide.All : FilterSide(selected);
-        if (side == TestamentSide.Old)
-            return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. Old Testament is the verses in those books. This query's book filter is only Old Testament books, so the New Testament bar is left out.";
-
-        if (side == TestamentSide.New)
-            return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. New Testament is the verses in those books. This query's book filter is only New Testament books, so the Old Testament bar is left out.";
-
-        return "Each bar is this query's percentage of the verses in that scope. Bible is every verse. Old Testament and New Testament are the verses in those books.";
-    }
-
-    string BookMeasure()
-    {
-        if (selected is not null && HasBookFilter(selected))
-            return "Each bar is a book in this query's book filter, including a book with no matches. The length is this query's percentage of the verses in that book.";
-
-        return "Each bar is a book with at least one match. The length is this query's percentage of the verses in that book.";
-    }
-
-    string ScopeAria()
+    string CoverageAria()
     {
         var side = selected is null ? TestamentSide.All : FilterSide(selected);
         if (side == TestamentSide.Old)
@@ -685,6 +834,11 @@ public partial class Analyze : IAsyncDisposable
             return "Percent of the Bible and the New Testament";
         return "Percent of the Bible, the Old Testament, and the New Testament";
     }
+
+    string BookCountAria() =>
+        "Matched verses by book and each book's share of the result";
+
+    string BookCoverageAria() => "Percent of each book";
 
     TestamentSide FilterSide(AnalyzeRun run)
     {
@@ -771,7 +925,8 @@ public partial class Analyze : IAsyncDisposable
     {
         if (selected?.Number == run.Number)
         {
-            await ShowSelected();
+            if (resultTab == AnalyzeTab.Result)
+                await ShowSelected();
             return;
         }
 
@@ -788,7 +943,12 @@ public partial class Analyze : IAsyncDisposable
     {
         outputCopyMessage = null;
         builderCopyMessage = null;
-        await ShowSelected();
+        shareCopyMessage = null;
+        if (resultTab == AnalyzeTab.Result)
+            await ShowSelected();
+        else
+            BindList(selected);
+
         if (UsesSummary(resultTab))
             await ShowSummaryAsync();
         else
@@ -839,7 +999,7 @@ public partial class Analyze : IAsyncDisposable
             if (version != summaryVersion)
                 return;
 
-            var places = await Db.GetVersePlacesAsync(run.VerseIds);
+            var places = await Db.GetMatchingVersePlacesAsync(run.Sql);
             if (version != summaryVersion)
                 return;
 
@@ -1273,6 +1433,8 @@ public partial class Analyze : IAsyncDisposable
             writer.WriteStartObject();
             writer.WriteString("name", useScope ? "scopes" : "matches");
             writer.WriteEndObject();
+            if (arc && useScope)
+                WritePartToWholeScopeFilter(writer);
             if (arc || vegaColor)
             {
                 writer.WriteString("mark", arc ? "arc" : "bar");
@@ -1370,6 +1532,20 @@ public partial class Analyze : IAsyncDisposable
         }
 
         return rows;
+    }
+
+    static void WritePartToWholeScopeFilter(Utf8JsonWriter writer)
+    {
+        writer.WritePropertyName("transform");
+        writer.WriteStartArray();
+        writer.WriteStartObject();
+        writer.WritePropertyName("filter");
+        writer.WriteStartObject();
+        writer.WriteString("field", "testament");
+        writer.WriteBoolean("valid", true);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.WriteEndArray();
     }
 
     static List<VegaRow> ScopeRows(AnalyzeDocument doc) =>
@@ -1565,6 +1741,7 @@ public partial class Analyze : IAsyncDisposable
         builder.AppendLine("Return only a Vega-Lite JSON spec.");
         builder.AppendLine();
         builder.AppendLine("Dataset matches is one row per book. Dataset scopes is Bible, Old Testament, and New Testament.");
+        builder.AppendLine("Bible is the parent total of Old Testament and New Testament. An Arc chart of Scope must omit Bible and use only the testament rows.");
         builder.AppendLine("Fields: code, name, testament (OT, NT, or null for Bible), matched, population, percentOfBook, percentOfMatches.");
         builder.AppendLine("percentOfBook is matches divided by the verses in that row. percentOfMatches is matches divided by all matches in the query.");
         var sample = SampleRowJson();
@@ -1608,51 +1785,37 @@ public partial class Analyze : IAsyncDisposable
         var run = selected;
         if (run is null)
         {
-            verses = [];
             listLoading = false;
-            RebuildRows();
+            BindList(null);
             return;
         }
 
-        if (run.Verses is not null)
+        if (run.ChapterCounts is not null)
         {
-            verses = run.Verses;
             listLoading = false;
-            RebuildRows();
+            BindList(run);
+            return;
+        }
+
+        if (run.MatchCount == 0)
+        {
+            run.ChapterCounts = [];
+            listLoading = false;
+            BindList(run);
             return;
         }
 
         listLoading = true;
-        verses = null;
+        BindList(null);
         try
         {
-            var loaded = (await Db.GetVersesByIdsAsync(run.VerseIds)).ToList();
+            var loaded = await Db.GetMatchingChapterCountsAsync(run.Sql);
             if (version != showVersion)
                 return;
 
-            if (Topics.Loaded)
-            {
-                foreach (var verse in loaded)
-                    verse.Topics = Topics.ChipsFor(verse.VerseId).ToList();
-            }
-            else
-            {
-                var chips = await Db.GetTopicChipsByVerseAsync(run.VerseIds);
-                if (version != showVersion)
-                    return;
-
-                foreach (var verse in loaded)
-                {
-                    verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
-                        ? verseChips
-                        : [];
-                }
-            }
-
-            run.Verses = loaded;
-            verses = loaded;
+            run.ChapterCounts = loaded.ToList();
             listLoading = false;
-            RebuildRows();
+            BindList(run);
         }
         catch (Exception ex)
         {
@@ -1660,10 +1823,25 @@ public partial class Analyze : IAsyncDisposable
                 return;
 
             listLoading = false;
-            verses = [];
+            BindList(null);
             listError = ex.Message;
-            RebuildRows();
         }
+    }
+
+    void BindList(AnalyzeRun? run)
+    {
+        if (run?.ChapterCounts is { } counts)
+        {
+            chapterCounts = counts;
+            chapterVerses = run.ChapterVerses;
+        }
+        else
+        {
+            chapterCounts = [];
+            chapterVerses = [];
+        }
+
+        RebuildRows();
     }
 
     void RebuildRows()
@@ -1671,67 +1849,62 @@ public partial class Analyze : IAsyncDisposable
         var next = new List<AnalyzeListRow>();
         var nextBookIds = new List<int>();
         var nextChapterKeys = new List<string>();
-        if (verses is not null)
+        var index = 0;
+        while (index < chapterCounts.Count)
         {
-            var index = 0;
-            while (index < verses.Count)
+            var book = chapterCounts[index];
+            var bookStart = index;
+            var bookCount = 0;
+            while (index < chapterCounts.Count && chapterCounts[index].BookId == book.BookId)
             {
-                var book = verses[index];
-                var bookStart = index;
-                while (index < verses.Count && verses[index].BookId == book.BookId)
-                    index++;
+                bookCount += chapterCounts[index].VerseCount;
+                index++;
+            }
 
-                var bookOpen = !closedBooks.Contains(book.BookId);
-                nextBookIds.Add(book.BookId);
+            var bookOpen = !closedBooks.Contains(book.BookId);
+            nextBookIds.Add(book.BookId);
+            next.Add(new AnalyzeListRow
+            {
+                Kind = AnalyzeListKind.Book,
+                Key = $"b{book.BookId}",
+                BookId = book.BookId,
+                BookCode = book.BookCode,
+                BookName = book.BookName,
+                Count = bookCount,
+                Open = bookOpen,
+            });
+
+            for (var chapterIndex = bookStart; chapterIndex < index; chapterIndex++)
+            {
+                var chapter = chapterCounts[chapterIndex];
+                var chapterKey = ChapterKey(chapter.BookId, chapter.Chapter);
+                nextChapterKeys.Add(chapterKey);
+                if (!bookOpen)
+                    continue;
+
+                var chapterOpen = openChapters.Contains(chapterKey);
                 next.Add(new AnalyzeListRow
                 {
-                    Kind = AnalyzeListKind.Book,
-                    Key = $"b{book.BookId}",
-                    BookId = book.BookId,
-                    BookCode = book.BookCode,
-                    BookName = book.BookName,
-                    Count = index - bookStart,
-                    Open = bookOpen,
+                    Kind = AnalyzeListKind.Chapter,
+                    Key = "c" + chapterKey,
+                    BookId = chapter.BookId,
+                    BookCode = chapter.BookCode,
+                    Chapter = chapter.Chapter,
+                    ChapterKey = chapterKey,
+                    Count = chapter.VerseCount,
+                    Open = chapterOpen,
                 });
+                if (!chapterOpen || !chapterVerses.TryGetValue(chapterKey, out var verses))
+                    continue;
 
-                var chapterIndex = bookStart;
-                while (chapterIndex < index)
+                foreach (var verse in verses)
                 {
-                    var chapter = verses[chapterIndex];
-                    var chapterStart = chapterIndex;
-                    while (chapterIndex < index && verses[chapterIndex].Chapter == chapter.Chapter)
-                        chapterIndex++;
-
-                    var chapterKey = $"{book.BookId}:{chapter.Chapter}";
-                    nextChapterKeys.Add(chapterKey);
-                    if (!bookOpen)
-                        continue;
-
-                    var chapterOpen = openChapters.Contains(chapterKey);
                     next.Add(new AnalyzeListRow
                     {
-                        Kind = AnalyzeListKind.Chapter,
-                        Key = "c" + chapterKey,
-                        BookId = book.BookId,
-                        BookCode = book.BookCode,
-                        Chapter = chapter.Chapter,
-                        ChapterKey = chapterKey,
-                        Count = chapterIndex - chapterStart,
-                        Open = chapterOpen,
+                        Kind = AnalyzeListKind.Verse,
+                        Key = $"v{chapter.BookId}:{chapter.Chapter}:{verse.VerseNumber}",
+                        Verse = verse,
                     });
-                    if (!chapterOpen)
-                        continue;
-
-                    for (var verseIndex = chapterStart; verseIndex < chapterIndex; verseIndex++)
-                    {
-                        var verse = verses[verseIndex];
-                        next.Add(new AnalyzeListRow
-                        {
-                            Kind = AnalyzeListKind.Verse,
-                            Key = $"v{book.BookId}:{chapter.Chapter}:{verse.VerseNumber}",
-                            Verse = verse,
-                        });
-                    }
                 }
             }
         }
@@ -1768,16 +1941,47 @@ public partial class Analyze : IAsyncDisposable
     EventCallback ChapterToggle(string key) =>
         EventCallback.Factory.Create(this, () => ToggleChapter(key));
 
-    void ToggleChapter(string key)
+    async Task ToggleChapter(string key)
     {
         if (!openChapters.Add(key))
+        {
             openChapters.Remove(key);
+            RebuildRows();
+            return;
+        }
 
         RebuildRows();
+        if (chapterVerses.ContainsKey(key))
+            return;
+
+        TopicChapterCountRow? chapter = null;
+        foreach (var row in chapterCounts)
+        {
+            if (ChapterKey(row.BookId, row.Chapter) == key)
+            {
+                chapter = row;
+                break;
+            }
+        }
+
+        if (chapter is null)
+            return;
+
+        var version = showVersion;
+        try
+        {
+            await LoadChapterGroupsAsync([chapter], version);
+        }
+        catch (Exception ex)
+        {
+            if (version == showVersion)
+                listError = ex.Message;
+        }
     }
 
-    void ExpandAll()
+    async Task ExpandAll()
     {
+        var version = showVersion;
         foreach (var bookId in bookIds)
             closedBooks.Remove(bookId);
 
@@ -1786,6 +1990,16 @@ public partial class Analyze : IAsyncDisposable
             openChapters.Add(key);
 
         RebuildRows();
+        StateHasChanged();
+        try
+        {
+            await LoadChapterGroupsAsync(chapterCounts, version);
+        }
+        catch (Exception ex)
+        {
+            if (version == showVersion)
+                listError = ex.Message;
+        }
     }
 
     void CollapseAll()
@@ -1796,6 +2010,104 @@ public partial class Analyze : IAsyncDisposable
         openChapters.Clear();
         RebuildRows();
     }
+
+    async Task LoadChapterGroupsAsync(IReadOnlyList<TopicChapterCountRow> requested, int version)
+    {
+        var run = selected;
+        if (version != showVersion || run is null)
+            return;
+
+        var pending = new List<TopicChapterCountRow>();
+        foreach (var group in requested)
+        {
+            var key = ChapterKey(group.BookId, group.Chapter);
+            if (!openChapters.Contains(key) || chapterVerses.ContainsKey(key) || !loadingChapters.Add(key))
+                continue;
+
+            pending.Add(group);
+        }
+
+        if (pending.Count == 0)
+            return;
+
+        try
+        {
+            var batch = new List<TopicChapterCountRow>();
+            var batchCount = 0;
+            foreach (var group in pending)
+            {
+                if (batch.Count > 0 && batchCount + group.VerseCount > ChapterVerseBudget)
+                {
+                    await LoadBatchAsync(run, batch, version);
+                    batch.Clear();
+                    batchCount = 0;
+                    if (version != showVersion)
+                        return;
+                }
+
+                batch.Add(group);
+                batchCount += group.VerseCount;
+            }
+
+            if (batch.Count > 0)
+                await LoadBatchAsync(run, batch, version);
+        }
+        finally
+        {
+            if (version == showVersion)
+            {
+                foreach (var group in pending)
+                    loadingChapters.Remove(ChapterKey(group.BookId, group.Chapter));
+            }
+        }
+    }
+
+    async Task LoadBatchAsync(AnalyzeRun run, List<TopicChapterCountRow> batch, int version)
+    {
+        if (version != showVersion || batch.Count == 0)
+            return;
+
+        var verseRows = await Db.GetMatchingVersesAsync(run.Sql, batch);
+        if (version != showVersion)
+            return;
+
+        if (Topics.Loaded)
+        {
+            foreach (var verse in verseRows)
+                verse.Topics = Topics.ChipsFor(verse.VerseId).ToList();
+        }
+        else
+        {
+            var ids = new List<int>(verseRows.Count);
+            foreach (var verse in verseRows)
+                ids.Add(verse.VerseId);
+
+            var chips = await Db.GetTopicChipsByVerseAsync(ids);
+            if (version != showVersion)
+                return;
+
+            foreach (var verse in verseRows)
+            {
+                verse.Topics = chips.TryGetValue(verse.VerseId, out var verseChips)
+                    ? verseChips
+                    : [];
+            }
+        }
+
+        foreach (var group in batch)
+            chapterVerses.TryAdd(ChapterKey(group.BookId, group.Chapter), []);
+
+        foreach (var group in verseRows.GroupBy(verse => ChapterKey(verse.BookId, verse.Chapter)))
+            chapterVerses[group.Key] = group.ToList();
+
+        RebuildRows();
+        StateHasChanged();
+    }
+
+    static string ChapterKey(int bookId, int chapter) =>
+        bookId.ToString(CultureInfo.InvariantCulture)
+        + ":"
+        + chapter.ToString(CultureInfo.InvariantCulture);
 
     async Task EnsureVerseTotalsAsync()
     {
@@ -1856,6 +2168,9 @@ public partial class Analyze : IAsyncDisposable
     static string PercentText(decimal value) =>
         value.ToString("0.0", CultureInfo.InvariantCulture) + "%";
 
+    static string SliceLabel(string place, int matched, int resultTotal) =>
+        place + ": " + Count(matched) + " (" + Percent(matched, resultTotal) + ")";
+
     static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     static string TestamentCode(string testament) => testament switch
@@ -1870,12 +2185,12 @@ public partial class Analyze : IAsyncDisposable
         public int Number { get; init; }
         public string Label => "Query " + Number.ToString(CultureInfo.InvariantCulture);
         public required string Sql { get; init; }
-        public required int[] VerseIds { get; init; }
         public required Dictionary<int, int> CountsByBook { get; init; }
         public int MatchCount { get; init; }
         public required string Color { get; init; }
         public int[]? BookFilterIds { get; init; }
-        public List<TaggedVerseRow>? Verses { get; set; }
+        public List<TopicChapterCountRow>? ChapterCounts { get; set; }
+        public Dictionary<string, List<TaggedVerseRow>> ChapterVerses { get; } = new(StringComparer.Ordinal);
         public AnalyzeDocument? Summary { get; set; }
         public string? SummaryJson { get; set; }
 
@@ -1929,11 +2244,19 @@ public partial class Analyze : IAsyncDisposable
 
     sealed class AnalyzeChartSpec
     {
+        public string Type { get; init; } = "bar";
         public required string[] Labels { get; init; }
         public bool Stacked { get; init; }
         public bool Horizontal { get; init; }
         public bool Legend { get; init; }
         public int MaxBarThickness { get; init; } = 32;
+        public bool Dense { get; init; }
+        public bool CountAxis { get; init; }
+        public bool ShareAxis { get; init; }
+        public bool BookTips { get; init; }
+        public int ResultTotal { get; init; }
+        public int OtMatched { get; init; }
+        public int NtMatched { get; init; }
         public required IReadOnlyList<AnalyzeChartSeries> Series { get; init; }
     }
 
@@ -1944,6 +2267,7 @@ public partial class Analyze : IAsyncDisposable
         public required int[] Matched { get; init; }
         public required int[] Totals { get; init; }
         public required string[] Places { get; init; }
+        public string[] Testaments { get; init; } = [];
         public required string[] Colors { get; init; }
     }
 
@@ -1952,6 +2276,7 @@ public partial class Analyze : IAsyncDisposable
         public required string Place { get; init; }
         public int Matched { get; init; }
         public int Total { get; init; }
+        public string Testament { get; init; } = "";
     }
 
     enum AnalyzeTab
@@ -1960,6 +2285,7 @@ public partial class Analyze : IAsyncDisposable
         Result,
         Output,
         Builder,
+        Share,
     }
 
     enum AnalyzeOutputFormat

@@ -54,51 +54,13 @@ else
     else
     {
     <div class="topic-controls">
-    @if (topic.Kind == TopicKinds.Score || topic.Kind == TopicKinds.Choice)
-    {
-        <div class="choice-row">
-            @for (var index = 0; index < topic.Options.Count; index++)
-            {
-                var optionIndex = index;
-                var selected = topic.Options[optionIndex].Text;
-                <div class="form-check mb-0">
-                    <input class="form-check-input" type="radio" name="topic-option" id="@($"topic-option-{optionIndex}")"
-                           checked="@(optionText == selected)"
-                           @onchange="@(() => ChooseOption(selected))" />
-                    <label class="form-check-label" for="@($"topic-option-{optionIndex}")">@(OptionLabel(topic, optionIndex))</label>
-                </div>
-            }
-        </div>
-        <div class="bound-row">
-            <div>
-                <label class="form-label mb-0" for="topic-probability-min">At least</label>
-                <input id="topic-probability-min" class="form-control bound" type="number" step="any" min="0" max="1"
-                       value="@(minText)"
-                       @onchange="@((ChangeEventArgs change) => SetProbability(change, true))" />
-            </div>
-            <div>
-                <label class="form-label mb-0" for="topic-probability-max">At most</label>
-                <input id="topic-probability-max" class="form-control bound" type="number" step="any" min="0" max="1"
-                       value="@(maxText)"
-                       @onchange="@((ChangeEventArgs change) => SetProbability(change, false))" />
-            </div>
-        </div>
-    }
-    else
-    {
-        <div class="choice-row">
-            @foreach (var choice in AnswerChoices)
-            {
-                var selected = choice;
-                <div class="form-check mb-0">
-                    <input class="form-check-input" type="radio" name="topic-answer" id="@($"topic-answer-{selected}")"
-                           checked="@(answer == selected)"
-                           @onchange="@(() => Choose(selected))" />
-                    <label class="form-check-label" for="@($"topic-answer-{selected}")">@(selected)</label>
-                </div>
-            }
-        </div>
-    }
+        <TopicFilterSlider @key="@(topic.Code)"
+                           Topic="@(topic)"
+                           Choice="@(topic.Kind == TopicKinds.Noul ? answer : optionText)"
+                           ShowNone="@(false)"
+                           ShowHeading="@(false)"
+                           ControlId="@("topic")"
+                           ValueChanged="@(OnSliderValue)" />
     </div>
 
     @if (!versesReady)
@@ -150,7 +112,7 @@ else
             else if (row.Verse is TaggedVerseRow verse)
             {
                 <div @key="@(row.Key)">
-                    <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" Topics="@(verse.Topics)" GroupParents="@(true)" Index="@(Catalog.Index)" TagsById="@(Catalog.TagsById)" />
+                    <VerseRow VerseNumber="@(verse.VerseNumber)" Text="@(verse.Text)" Tags="@(verse.Tags)" ShowTopics="@(false)" GroupParents="@(true)" Index="@(Catalog.Index)" TagsById="@(Catalog.TagsById)" />
                 </div>
             }
         </Virtualize>

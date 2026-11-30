@@ -1,0 +1,63 @@
+@if ((Topic.Kind == TopicKinds.Score || Topic.Kind == TopicKinds.Choice) && Topic.Options.Count == 0)
+{
+    @if (ShowHeading)
+    {
+        <div>@(Topic.Title) <span class="text-secondary">@(Topic.Kind)</span></div>
+    }
+    <div class="text-secondary">No options</div>
+}
+else if (Topic.Kind == TopicKinds.Noul || Topic.Kind == TopicKinds.Score || Topic.Kind == TopicKinds.Choice)
+{
+    <div class="topic-slider">
+        <div class="d-flex justify-content-between align-items-baseline gap-2">
+            @if (ShowHeading)
+            {
+                <label class="form-label mb-0" for="@(SliderId)">@(Topic.Title) <span class="text-secondary">@(Topic.Kind)</span></label>
+            }
+            else
+            {
+                <label class="form-label mb-0" for="@(SliderId)">Answer</label>
+            }
+            <span class="text-end">@(Readout())</span>
+        </div>
+        @if (Topic.Kind == TopicKinds.Noul)
+        {
+            <input id="@(SliderId)" class="form-range" type="range" min="0" max="1" step="0.01"
+                   value="@(NoulSliderValue())"
+                   aria-valuetext="@(Readout())"
+                   @oninput="@((ChangeEventArgs change) => SlideNoul(change))" />
+            <div class="d-flex flex-wrap gap-1 mt-1">
+                <button type="button" class="@(ValueButtonClass(Choice == "No"))" aria-pressed="@(Choice == "No")" @onclick="@(() => SetNoul("No"))">No</button>
+                <button type="button" class="@(ValueButtonClass(Choice == "Yes"))" aria-pressed="@(Choice == "Yes")" @onclick="@(() => SetNoul("Yes"))">Yes</button>
+                @if (ShowNone)
+                {
+                    <button type="button" class="@(ValueButtonClass(Choice == "None"))" aria-pressed="@(Choice == "None")" @onclick="@(() => SetNoul("None"))">None</button>
+                }
+            </div>
+        }
+        else
+        {
+            <input id="@(SliderId)" class="form-range" type="range" step="1"
+                   min="@(LevelMin())" max="@(LevelMax())"
+                   value="@(LevelValue())"
+                   aria-valuetext="@(Readout())"
+                   @oninput="@((ChangeEventArgs change) => SlideLevel(change))" />
+            <div class="d-flex flex-wrap gap-1 mt-1">
+                @for (var index = 0; index < Topic.Options.Count; index++)
+                {
+                    var optionIndex = index;
+                    var selected = Topic.Options[optionIndex].Text;
+                    <button type="button" class="@(ValueButtonClass(ChoiceEquals(selected)))" aria-pressed="@(ChoiceEquals(selected))" @onclick="@(() => SetOption(selected))">@(OptionLabel(optionIndex))</button>
+                }
+                @if (ShowNone)
+                {
+                    <button type="button" class="@(ValueButtonClass(Choice == "None"))" aria-pressed="@(Choice == "None")" @onclick="@(() => SetOption("None"))">None</button>
+                }
+            </div>
+        }
+    </div>
+}
+else if (ShowHeading)
+{
+    <div>@(Topic.Title) <span class="text-secondary">@(Topic.Kind)</span></div>
+}

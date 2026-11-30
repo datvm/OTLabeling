@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Microsoft.JSInterop;
 
@@ -438,6 +439,77 @@ public sealed class LabelingDatabase(IJSRuntime js)
         return ids;
     }
 
+    public async Task<Dictionary<int, int>> CountMatchingVersesByBookAsync(string sql)
+    {
+        RequireVerseIdSql(sql);
+        var rows = await QueryAsync<BookVerseCountRow>(AnalyzeQuerySql.CountByBook(sql));
+        var map = new Dictionary<int, int>(rows.Count);
+        foreach (var row in rows)
+            map[row.BookId] = row.VerseCount;
+
+        return map;
+    }
+
+    public async Task<IReadOnlyList<TopicChapterCountRow>> GetMatchingChapterCountsAsync(string sql)
+    {
+        RequireVerseIdSql(sql);
+        return await QueryAsync<TopicChapterCountRow>(
+            AnalyzeQuerySql.ChapterCounts(sql),
+            DefaultBookOrderCode);
+    }
+
+    public async Task<IReadOnlyList<VersePlaceRow>> GetMatchingVersePlacesAsync(string sql)
+    {
+        RequireVerseIdSql(sql);
+        var rows = await QueryAsync<BookPlaceConcatRow>(AnalyzeQuerySql.VersePlaces(sql));
+        var places = new List<VersePlaceRow>();
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrEmpty(row.VerseNumbers))
+                continue;
+
+            foreach (var part in row.VerseNumbers.Split(','))
+            {
+                if (!int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+                    continue;
+
+                places.Add(new VersePlaceRow
+                {
+                    BookId = row.BookId,
+                    BookCode = row.BookCode,
+                    AccumulatedVerseNumber = number,
+                });
+            }
+        }
+
+        return places;
+    }
+
+    public async Task<IReadOnlyList<TaggedVerseRow>> GetMatchingVersesAsync(
+        string sql,
+        IReadOnlyList<TopicChapterCountRow> chapters)
+    {
+        RequireVerseIdSql(sql);
+        if (chapters.Count == 0)
+            return [];
+
+        var pairs = new (int BookId, int Chapter)[chapters.Count];
+        for (var index = 0; index < chapters.Count; index++)
+            pairs[index] = (chapters[index].BookId, chapters[index].Chapter);
+
+        var rows = await QueryAsync<VerseIdLinkRow>(
+            AnalyzeQuerySql.MatchingVerses(sql, pairs),
+            DefaultBookOrderCode);
+        return await ToTaggedVersesAsync(rows);
+    }
+
+    static void RequireVerseIdSql(string sql)
+    {
+        var rejection = VerseIdSql.Rejection(sql);
+        if (rejection is not null)
+            throw new InvalidOperationException(rejection);
+    }
+
     public async Task<Dictionary<int, int>> GetVerseCountsByBookAsync()
     {
         var rows = await QueryAsync<BookVerseCountRow>(
@@ -522,6 +594,14 @@ public sealed class LabelingDatabase(IJSRuntime js)
             rows.AddRange(part);
         }
 
+        return await ToTaggedVersesAsync(rows);
+    }
+
+    async Task<IReadOnlyList<TaggedVerseRow>> ToTaggedVersesAsync(IReadOnlyList<VerseIdLinkRow> rows)
+    {
+        if (rows.Count == 0)
+            return [];
+
         var parents = await ParentIdsByChildAsync();
         var verses = new List<TaggedVerseRow>();
         foreach (var group in rows
@@ -567,6 +647,13 @@ public sealed class LabelingDatabase(IJSRuntime js)
     {
         public int BookId { get; set; }
         public int VerseCount { get; set; }
+    }
+
+    sealed class BookPlaceConcatRow
+    {
+        public int BookId { get; set; }
+        public string BookCode { get; set; } = "";
+        public string VerseNumbers { get; set; } = "";
     }
 
     sealed class VerseBookRow
@@ -902,6 +989,8 @@ public sealed class LabelingDatabase(IJSRuntime js)
 
             parameters.Add(optionId);
             var sql = new StringBuilder(" AND a.OptionId = ?");
+            TopicAnswerSql.AppendWinner(sql);
+
             if (query.MinProbability is double min)
             {
                 parameters.Add(min);
@@ -981,9 +1070,18 @@ public sealed class LabelingDatabase(IJSRuntime js)
             if (answer.Probabilities.Count == 0)
                 continue;
 
-            answer.Answer = first.Kind == TopicKinds.Score
-                ? TopicDisplay.Number(TopicMath.ExpectedScore(answer.Probabilities))
-                : TopicMath.WinningText(answer.Probabilities);
+            if (first.Kind == TopicKinds.Score)
+                answer.Answer = TopicDisplay.Number(TopicMath.ExpectedScore(answer.Probabilities));
+            else
+            {
+                var winner = TopicMath.WinningShare(answer.Probabilities);
+                if (winner is null)
+                    continue;
+
+                answer.Answer = winner.Text;
+                answer.Probability = winner.Probability;
+            }
+
             if (answer.Answer.Length == 0)
                 continue;
 

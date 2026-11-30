@@ -46,7 +46,7 @@ public static class VerseFilterSql
         }
 
         var sql = new StringBuilder();
-        sql.Append("SELECT DISTINCT v.Id AS VerseId\nFROM BibleVerses v");
+        sql.Append("SELECT v.Id AS VerseId\nFROM BibleVerses v");
         if (clauses.Count == 0)
             return sql.ToString();
 

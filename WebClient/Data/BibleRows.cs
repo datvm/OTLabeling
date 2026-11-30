@@ -152,11 +152,12 @@ public static class TopicMath
         return sum;
     }
 
-    public static string WinningText(IReadOnlyList<TopicProbabilityShare> rows)
+    public static TopicProbabilityShare? WinningShare(IReadOnlyList<TopicProbabilityShare> rows)
     {
         if (rows.Count == 0)
-            return "";
+            return null;
 
+        // Highest Probability. Equal probabilities keep the earlier option (lowest SortOrder).
         var winner = rows[0];
         for (var index = 1; index < rows.Count; index++)
         {
@@ -164,8 +165,11 @@ public static class TopicMath
                 winner = rows[index];
         }
 
-        return winner.Text;
+        return winner;
     }
+
+    public static string WinningText(IReadOnlyList<TopicProbabilityShare> rows) =>
+        WinningShare(rows)?.Text ?? "";
 }
 
 public sealed class TopicRow
